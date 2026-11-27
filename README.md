@@ -4,6 +4,8 @@
 
 Everything runs on your Mac. No footage, audio or script ever leaves the machine.
 
+![amilooking reviewing four takes of a line: script on the left, player with eye-contact badge and timeline, the takes stacked word by word, and ranked take cards on the right](docs/screenshot.png)
+
 ---
 
 ## What it does
