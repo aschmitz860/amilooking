@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>amilooking</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='8' cy='8' r='6' fill='%233ddc84'/></svg>">
+</head>
+<body>
+<header>
+  <div class="brand">am<b>i</b>looking</div>
+  <nav class="tabs">
+    <button data-view="script" class="active">Script <kbd>Tab</kbd></button>
+    <button data-view="clips">Clips</button>
+  </nav>
+  <button id="btn-open" title="Bring in video and a script">New review…</button>
+  <button id="btn-aspera" title="Browse and download from IBM Aspera on Cloud">Aspera…</button>
+  <div id="folder" class="folder"></div>
+  <div id="progress" class="progress"></div>
+  <div class="spacer"></div>
+  <button id="btn-settings">Settings</button>
+  <button id="btn-export" class="primary">Export to Premiere</button>
+</header>
+
+<main>
+  <aside class="pane left">
+    <div class="pane-head" id="left-head"></div>
+    <div id="left" class="scroll"></div>
+  </aside>
+
+  <section class="stage">
+    <div class="player">
+      <video id="video" playsinline preload="auto"></video>
+      <canvas id="wave" class="wave hidden"></canvas>
+      <div id="gaze-badge" class="badge hidden"></div>
+      <div id="player-msg" class="player-msg"></div>
+      <div id="player-note" class="player-note"></div>
+    </div>
+    <div class="transport" id="transport">
+      <button id="tp-rev" title="Fast reverse (J) — press again to go faster">◀◀</button>
+      <button id="tp-play" class="tp-play" title="Play / pause (Space or K)">▶</button>
+      <button id="tp-ff" title="Fast forward (L) — press again to go faster">▶▶</button>
+      <span id="tp-speed" class="tp-speed"></span>
+      <span id="tp-time" class="tp-time">–</span>
+      <input type="range" id="tp-scrub" min="0" max="1" step="0.01" value="0" title="Scrub">
+    </div>
+    <canvas id="timeline" class="timeline"></canvas>
+    <div id="stack" class="stack hidden"></div>
+    <div id="diff" class="diff"></div>
+    <div class="keys" id="keys"></div>
+  </section>
+
+  <aside class="pane right">
+    <div class="pane-head" id="right-head"></div>
+    <div id="right" class="scroll"></div>
+  </aside>
+</main>
+
+<div id="modal" class="modal hidden"><div class="modal-card" id="modal-card"></div></div>
+<div id="toast" class="toast hidden"></div>
+
+<script src="app.js"></script>
+</body>
+</html>

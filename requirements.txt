@@ -1,0 +1,8 @@
+faster-whisper
+mediapipe
+fastapi
+uvicorn[standard]
+rapidfuzz
+numpy
+onnxruntime
+pillow
