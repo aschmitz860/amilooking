@@ -111,8 +111,11 @@ class Clip:
 
     def _transcript_outdated(self) -> bool:
         try:
-            used = self.transcript().get("model")
+            t = self.transcript()
+            used = t.get("model")
         except Exception:
+            return True
+        if used and t.get("pipeline", 1) < transcribe.PIPELINE_VERSION:
             return True
         if not used or not BEST_MODEL:
             return False
