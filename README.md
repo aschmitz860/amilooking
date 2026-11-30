@@ -104,6 +104,10 @@ To choose a different model:
 AMILOOKING_WHISPER_MODEL=medium.en ./run.sh
 ```
 
+## Premiere panel
+
+`premiere-panel/` is a UXP panel for Premiere Pro 25.6 or later that builds your picks straight into a sequence, so there's no XML to import. Install it with `premiere-panel/install.sh`, restart Premiere, and open **Window › UXP Plugins › amilooking**. In amilooking, open **Export** and click **Send to Premiere**. Then click **Build** in the panel. It imports any media the project doesn't have yet, then either creates a new sequence that matches the footage or overwrites the active sequence from the playhead. It adds line and look-away markers too. The panel finds amilooking on ports 8777–8796.
+
 ## Aspera on Cloud
 
 Click **Aspera…** in the app to connect to your Aspera on Cloud organisation and download clips straight into a project folder. Many organisations block the default CLI client; if you see an "invalid issuer" error, ask your Aspera admin to create an API client (with JWT enabled for your user) and enter its client ID and secret in the setup panel. The secret is stored in a private config file (`0600`) and never passed on the command line.
@@ -129,6 +133,7 @@ Delete `.amilooking/` to start a project from scratch.
 | `premiere.py` | Premiere XML export |
 | `aspera.py` | Aspera on Cloud integration via `ascli` |
 | `static/` | Web UI |
+| `premiere-panel/` | Premiere Pro UXP panel |
 
 ## Licences and credits
 

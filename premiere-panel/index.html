@@ -1,0 +1,40 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <style>
+    body { margin: 0; padding: 12px; color: var(--uxp-host-text-color); font-size: 12px; }
+    .row { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+    .dot { width: 8px; height: 8px; border-radius: 4px; background: #c33; flex-shrink: 0; }
+    .dot.on { background: #3a3; }
+    .card { border: 1px solid var(--uxp-host-border-color); border-radius: 4px; padding: 10px; margin-bottom: 12px; }
+    .card h3 { margin: 0 0 4px; font-size: 13px; }
+    .muted { color: var(--uxp-host-text-color-secondary); }
+    sp-radio-group { margin-bottom: 6px; }
+    #build { width: 100%; margin: 6px 0 12px; }
+    #log { font-family: Menlo, monospace; font-size: 11px; white-space: pre-wrap; max-height: 260px; overflow-y: auto; }
+    .err { color: #e66; }
+    .ok { color: #6c6; }
+  </style>
+</head>
+<body>
+  <div class="row"><div id="dot" class="dot"></div><span id="conn">Looking for amilooking…</span></div>
+
+  <div class="card">
+    <h3 id="job-name">Nothing sent yet</h3>
+    <div id="job-meta" class="muted">In amilooking, open Export and click “Send to Premiere”.</div>
+  </div>
+
+  <sp-radio-group id="target" selected="new" column>
+    <sp-radio value="new" checked>New sequence</sp-radio>
+    <sp-radio value="active">Active sequence, overwrite from playhead</sp-radio>
+  </sp-radio-group>
+  <sp-checkbox id="markers" checked>Add markers</sp-checkbox>
+
+  <sp-button id="build" variant="cta" disabled>Build</sp-button>
+
+  <div id="log"></div>
+
+  <script src="index.js"></script>
+</body>
+</html>

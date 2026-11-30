@@ -4,3 +4,4 @@ __pycache__/
 models/
 .amilooking/
 .DS_Store
+dist/

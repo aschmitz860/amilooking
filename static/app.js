@@ -1422,7 +1422,9 @@ function openExport() {
       <label><input type="checkbox" id="exp-lines" checked> Add a marker at each script line</label>
     </div>
     <div class="foot"><button onclick="doShotList('csv')">Shot list CSV</button><button onclick="doShotList('html')">Printable shot list</button>
-      <span class="grow"></span><button onclick="closeModal()">Cancel</button><button class="primary" onclick="doExport()">Premiere XML</button></div>`);
+      <span class="grow"></span><button onclick="closeModal()">Cancel</button>
+      <button onclick="doSendToPremiere()" title="Build the cut in Premiere from the amilooking panel (Window › UXP Plugins › amilooking)">Send to Premiere</button>
+      <button class="primary" onclick="doExport()">Premiere XML</button></div>`);
   $('#exp-fps').addEventListener('change', (e) => { S.settings.audioFps = +e.target.value; saveState(['settings']); });
 }
 
@@ -1547,6 +1549,18 @@ async function doExport() {
   closeModal();
   if (!ranges.length) return toast('Nothing to export: no lines have takes');
   await download(name, ranges, missing ? `${missing} line${missing > 1 ? 's' : ''} skipped (no take)` : '');
+}
+
+async function doSendToPremiere() {
+  const name = $('#exp-name').value.trim() || defaultSeqName();
+  const { ranges, missing } = buildScriptRanges($('#exp-fill').checked, $('#exp-look').checked, $('#exp-lines').checked);
+  closeModal();
+  if (!ranges.length) return toast('Nothing to send: no lines have takes');
+  try {
+    const r = await (await api.post('/api/premiere/send', { name, ranges, seq_fps: S.settings.audioFps })).json();
+    toast(`Sent ${r.count} clip${r.count > 1 ? 's' : ''} to Premiere — click Build in the amilooking panel`
+      + (missing ? ` · ${missing} line${missing > 1 ? 's' : ''} skipped (no take)` : ''), 6000);
+  } catch (e) { toast(`Send failed: ${e.message}`); }
 }
 
 async function exportChunks() {

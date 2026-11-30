@@ -461,6 +461,46 @@ def export(body: dict = Body(...)):
     return _save_export(p, name, ".xml", xml, "application/xml")
 
 
+TICKS_PER_SECOND = 254016000000
+
+
+def _frame_ticks(fps: float) -> int:
+    tb, ntsc = premiere.rate_of(fps)
+    return TICKS_PER_SECOND * 1001 // (tb * 1000) if ntsc else round(TICKS_PER_SECOND / fps)
+
+
+@app.post("/api/premiere/send")
+def premiere_send(body: dict = Body(...)):
+    """Queues a cut for the Premiere panel, which builds it with the Premiere API instead of an XML import."""
+    p = _project()
+    audio_fps = float(body.get("seq_fps") or 29.97)
+    ranges = []
+    for r in body["ranges"]:
+        c = p.clips.get(r["clip"])
+        if c is None:
+            continue
+        info = c.info()
+        fps = info["fps"] if info.get("has_video", True) else audio_fps
+        ranges.append({"path": str(c.path), "name": c.path.name, "start": r["start"],
+                       "end": min(r["end"], info["duration"]), "markers": r.get("markers", []),
+                       "has_video": info.get("has_video", True), "has_audio": info["has_audio"],
+                       "fps": fps, "frame_ticks": _frame_ticks(fps)})
+    if not ranges:
+        raise HTTPException(400, "Nothing to send")
+    job = {"id": f"{time.time():.3f}", "name": body.get("name") or "amilooking selects",
+           "created": datetime.now().isoformat(timespec="seconds"), "folder": str(p.folder), "ranges": ranges}
+    _write_json(p.data / "premiere_job.json", job)
+    return {"id": job["id"], "count": len(ranges)}
+
+
+@app.get("/api/premiere/job")
+def premiere_job():
+    path = _project().data / "premiere_job.json"
+    if not path.exists():
+        raise HTTPException(404, "Nothing sent to Premiere yet")
+    return json.loads(path.read_text())
+
+
 @app.post("/api/shotlist")
 def shotlist(body: dict = Body(...)):
     """Saves a shot list the browser built; `kind` is csv or html."""
