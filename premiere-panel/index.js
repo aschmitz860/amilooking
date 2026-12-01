@@ -333,6 +333,21 @@ async function moveToBin(project, items) {
   }
 }
 
+/** Overwrites the clip onto V1/A1. Premiere 26 rejects a ClipProjectItem here, so it gets the plain ProjectItem. */
+function placeClip(project, editor, clip, at, n) {
+  const item = ppro.ProjectItem.cast(clip) || clip;
+  const attempts = [
+    () => editor.createOverwriteItemAction(item, tick(at), 0, 0),
+    () => editor.createOverwriteItemAction(clip, tick(at), 0, 0),
+    () => editor.createInsertProjectItemAction(item, tick(at), 0, 0, false),
+  ];
+  let first;
+  for (const make of attempts) {
+    try { return commit(project, `amilooking: clip ${n}`, () => [make()]); } catch (e) { first ||= e; }
+  }
+  throw first;
+}
+
 async function trackItems(sequence) {
   const out = [];
   const nv = await sequence.getVideoTrackCount();
@@ -459,7 +474,7 @@ async function build() {
       const dur = roundTo((outF - inF) * ft, seqFrame);
 
       commit(project, "amilooking: set in/out", () => [clip.createSetInOutPointsAction(tick(inF * ft), tick(outF * ft))]);
-      commit(project, `amilooking: clip ${i + 1}`, () => [editor.createOverwriteItemAction(clip, tick(cursor), 0, 0)]);
+      placeClip(project, editor, clip, cursor, i + 1);
       placed.push({ at: cursor, inSec: (inF * ft) / TICKS_PER_SECOND });
 
       for (const m of r.markers || []) {
@@ -491,6 +506,10 @@ async function build() {
   }
 
   await verify(sequence, placed, seqFrame);
+  try {
+    if (project.openSequence) await project.openSequence(sequence);
+    else await project.setActiveSequence(sequence);
+  } catch { /* the sequence is still in the project panel */ }
   built.add(job.id);
   localStorage.setItem("built", JSON.stringify([...built].slice(-50)));
   request("/api/premiere/built", { method: "POST", headers: { "Content-Type": "application/json" },
@@ -535,6 +554,10 @@ async function runBuild() {
     phase(e.status === 401 ? "Token not accepted. Make a new one in amilooking › Account." : e.status === 409 ? "No review is open in amilooking." : `Build failed${where}: ${msg}`, "err");
     log(`${msg}${where}`, "err");
     if (e.stack) console.error(e.stack);
+    if (job && e.status == null) {
+      request("/api/premiere/built", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: job.id, placed: 0, error: `${msg}${where}`, stack: String(e.stack || "").slice(0, 2000) }) }).catch(() => {});
+    }
   } finally {
     building = false;
     lockInputs(false);

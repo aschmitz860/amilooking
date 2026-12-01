@@ -884,7 +884,7 @@ def premiere_built(body: dict = Body(...)):
         job = json.loads(path.read_text())
         if job.get("id") == body.get("id"):
             job["built"] = {"at": datetime.now().isoformat(timespec="seconds"), "placed": body.get("placed"),
-                            "missing": body.get("missing", [])}
+                            "missing": body.get("missing", []), "error": body.get("error"), "stack": body.get("stack")}
             _write_json(path, job)
     return {"ok": True}
 
