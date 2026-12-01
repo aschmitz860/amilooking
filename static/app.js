@@ -1447,7 +1447,7 @@ async function openSetup(fresh = !inSetup()) {
       <div class="step" id="step-script"><div class="sn">2</div><div class="sb"><h4>Add your script</h4>
         <div class="row"><label class="btn"><input type="file" id="script-input" accept="${SCRIPT_TYPES}" hidden>Load a script file…</label>
           <span class="hint">Word, text, RTF or HTML, or paste it below. You can also drop the file on the box.</span></div>
-        <textarea id="script-text" spellcheck="false" aria-label="Script" placeholder="# Intro&#10;Paste your script here. Each sentence becomes a line you can pick a take for.&#10;Lines starting with # are section headers; [bracketed] text is treated as notes."></textarea>
+        <textarea id="script-text" spellcheck="false" aria-label="Script" placeholder="INTRO&#10;Paste your script here, straight from the doc. Each sentence becomes a line you can pick a take for.&#10;Headings like INTRO or ACT 1 become sections; soundbites (Name: …) and [bracketed] text are notes."></textarea>
         <div class="row split-row"><span class="hint">Make a line to pick for each</span>
           <span class="seg" role="radiogroup" aria-label="Split the script into"><button type="button" data-split="sentence" role="radio">sentence</button><button type="button" data-split="line" role="radio">line of the script</button></span>
           <span class="hint" id="line-count"></span></div></div></div>
@@ -1816,7 +1816,7 @@ function editScript() {
   if (!S.state?.folder) return toast('Start a review first');
   modal(`<h3>Script</h3>
     <div class="hint">Paste your script. Each sentence becomes a line you can pick a take for.
-      Lines starting with <code>#</code> are section headers; <code>[bracketed]</code> text is treated as notes, not speech.</div>
+      Headings like <code>INTRO</code> or <code>ACT 1</code> (or lines starting with <code>#</code>) become sections; soundbites (<code>Name: …</code>) and <code>[bracketed]</code> text are notes, not speech.</div>
     <textarea id="script-text" spellcheck="false" placeholder="# Intro&#10;Hey everyone, welcome back to the channel.&#10;Today we're talking about..."></textarea>
     <div class="foot"><label>Split into <select id="split-mode">
       <option value="sentence">sentences</option><option value="line">lines (one per line break)</option></select></label>

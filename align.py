@@ -42,20 +42,69 @@ def tokens(text: str) -> list[str]:
     return [NUMBER_WORDS.get(t, t) for t in (t.replace("'", "") for t in TOKEN_RE.findall(text))]
 
 
+_SECTION_WORDS = (r"intro(?:duction)?|outro|open(?:er|ing)?|cold open|tease[r]?|close|closing|conclusion|"
+                  r"act|part|section|segment|scene|chapter|block|bump(?:er)?|kicker|epilogue|prologue")
+_SECTION_RE = re.compile(rf"^(?:{_SECTION_WORDS})(?:\s*[-–—#]?\s*(?:\d+|[ivx]+|one|two|three|four|five|six|seven|eight|nine|ten))?"
+                         r"(?:\s*[:\-–—.]\s*[^.!?]{0,60})?\s*:?$", re.I)
+_LABEL_RE = re.compile(r"^((?:[A-Z][\w.'’/\-]*)(?:\s+[A-Z][\w.'’/\-]*){0,3})(?:\s*\([^)]{0,40}\))?\s*:\s+(\S.*)$")
+# Labels for the person recording, whose lines stay in the script; any other "Name: ..." is a soundbite.
+_NARRATOR = {"vo", "v/o", "voiceover", "voice over", "host", "narrator", "narration", "track", "anchor", "reporter",
+             "correspondent", "on cam", "on-cam", "oncam", "oc", "standup", "stand-up", "stand up", "ptc", "me"}
+_QUOTES = "\"“”'‘’"
+
+
+def _line_kind(s: str) -> tuple[str, str]:
+    """('header' | 'note' | 'spoken', text) for one pasted script line."""
+    if s.startswith("#"):
+        return "header", s.lstrip("#").strip()
+    bare = s.strip("*_ ").strip()
+    words = bare.split()
+    if len(words) <= 8 and not re.search(r"[.!?…,]$", bare):
+        if _SECTION_RE.match(bare):
+            return "header", bare.rstrip(":").strip()
+        letters = [c for c in bare if c.isalpha()]
+        if letters and all(c.isupper() for c in letters) and len(words) <= 6:
+            return "header", bare.rstrip(":").strip()
+        if s.startswith("**") and s.rstrip().endswith("**"):
+            return "header", bare.rstrip(":").strip()
+    m = _LABEL_RE.match(s)
+    if m:
+        label = m.group(1).lower()
+        if label in _NARRATOR:
+            return "spoken", m.group(2).strip()
+        if label not in {"note", "notes"}:
+            return "note", s
+    if len(s) > 1 and s[0] in _QUOTES and s.rstrip(".,!?… ")[-1:] in _QUOTES and not any(q in s[1:-2] for q in "\"“”"):
+        return "note", s
+    return "spoken", s
+
+
 def split_script(text: str, mode: str = "sentence") -> list[dict]:
-    """Lines starting with '#' are section headers. [Bracketed] text is shown but not expected to be spoken."""
+    """Cleans up a pasted script. Lines starting with '#', and short lines like "INTRO" or "ACT 2", are section
+    headers. Soundbites ("Name: ...", or a line that's all one quote) and [bracketed] text are shown but not
+    expected to be spoken; "VO:" and similar labels are dropped."""
     lines = []
     for raw in text.splitlines():
-        s = raw.strip()
+        s = " ".join(raw.replace("\u00a0", " ").split())
         if not s:
             continue
-        if s.startswith("#"):
-            lines.append({"text": s.lstrip("#").strip(), "header": True, "tokens": []})
+        kind, s = _line_kind(s)
+        if kind == "header":
+            lines.append({"text": s, "header": True, "tokens": []})
+            continue
+        if kind == "note":
+            lines.append({"text": s, "header": False, "tokens": []})
             continue
         parts = [s] if mode == "line" else [p.strip() for p in SENTENCE_RE.findall(s) if p.strip()]
+        prev = lines[-1] if mode != "line" and lines and lines[-1]["tokens"] else None
         merged = []
         for p in parts:
-            if merged and len(tokens(_spoken(p))) < 3:
+            # "water.. every day" and a line that carries on in lowercase are one sentence, not two.
+            cont = mode != "line" and p[:1].islower()
+            if cont and not merged and prev:
+                prev["text"] += " " + p
+                prev["tokens"] = tokens(_spoken(prev["text"]))
+            elif merged and (cont or len(tokens(_spoken(p))) < 3):
                 merged[-1] += " " + p
             elif merged and len(tokens(_spoken(merged[-1]))) < 3:
                 merged[-1] += " " + p

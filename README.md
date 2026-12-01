@@ -94,8 +94,9 @@ You can also open a folder of clips straight away:
 
 1. **New review…** Bring in your takes. On a Mac, choose files or a folder. On the team server, drag them onto the drop zone.
 2. **Add your script.** Paste it, or load a Word, text, RTF, OpenDocument or HTML file.
-   - Lines starting with `#` are section headers.
-   - Text in `[brackets]` is treated as a note, not speech.
+   - A messy paste is fine. Short lines like `INTRO`, `ACT 2` or `COLD OPEN` become section headers, as does any line starting with `#`.
+   - Soundbites (`Sirena: The coast is…`, or a line that's all one quote) and text in `[brackets]` are shown as notes, not lines you need a take for. `VO:`, `HOST:` and similar labels are dropped.
+   - Sentences broken by `..` or a line break carry on as one line.
    - Choose whether each *sentence* or each *line of the script* becomes something to pick a take for.
 3. **Open the review.** Transcription starts, using your script to get names and unusual words right. You can start reviewing as soon as the first clip is done. The header pill shows progress, and you can click it for details on each clip.
 4. **Pick takes.** On the left is your script, with ★ next to lines you've picked. On the right are the takes for the selected line, best first.
