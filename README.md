@@ -1,4 +1,9 @@
-# amilooking
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/logo-dark.svg">
+    <img src="docs/logo-light.svg" alt="amilooking" width="360">
+  </picture>
+</h1>
 
 **Find the best take of every line, fast.** amilooking is a review tool for on-camera pieces and voiceovers. Bring in your raw takes and your script. It transcribes everything, matches each take to the line it covers, and scores each take for script accuracy, fluency and eye contact. You pick the winners and send them straight to Premiere.
 
