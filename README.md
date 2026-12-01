@@ -7,8 +7,6 @@ It runs two ways:
 - **On your Mac.** Nothing leaves the machine. Best for a single editor working off local drives.
 - **As a team server on AWS.** Everyone signs in from a browser, uploads clips, and the heavy lifting runs on a GPU. The server sleeps when nobody's using it, so you only pay while it's running.
 
-![amilooking reviewing four takes of a line: script on the left, player with eye-contact badge and timeline, the takes stacked word by word, and ranked take cards on the right](docs/screenshot.png)
-
 ---
 
 ## Contents
