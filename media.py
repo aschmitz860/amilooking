@@ -50,6 +50,7 @@ def probe(path: Path) -> dict:
         "timecode": timecode,
         "tc_seconds": tc_seconds,
         "width": None, "height": None, "fps": None, "fps_num": None, "fps_den": None, "codec": None,
+        "source": _source_tag(fmt_tags.get("amilooking_source")),
     }
     if v is not None:
         rate = _fraction(v.get("avg_frame_rate")) or _fraction(v.get("r_frame_rate")) or Fraction(30)
@@ -68,6 +69,36 @@ def probe(path: Path) -> dict:
 
 AUDIO_EXTS = {".wav", ".aif", ".aiff", ".mp3", ".m4a", ".aac", ".flac", ".bwf", ".caf"}
 MEDIA_EXTS = VIDEO_EXTS | AUDIO_EXTS
+
+PROXY_SUFFIX = ".proxy.mp4"
+_PROXY_STEM_SUFFIXES = ("_proxy", "-proxy", " proxy")
+
+
+def _source_tag(tag: str | None) -> dict | None:
+    """Reads the `amilooking_source` tag tools/make-proxies.sh writes: name=…;width=…;height=…"""
+    if not tag:
+        return None
+    out = {}
+    for part in str(tag).split(";"):
+        k, _, v = part.partition("=")
+        out[k.strip()] = int(v) if v.strip().isdigit() else v.strip()
+    return out if out.get("name") else None
+
+
+def source_name(name: str, info: dict | None = None) -> tuple[str, bool]:
+    """The original file a proxy stands in for, and whether `name` is a proxy. Uses the tag from
+    tools/make-proxies.sh, then the `<original>.proxy.mp4` convention, then Premiere-style `_Proxy` names
+    (whose original extension isn't known, so only the stem is returned)."""
+    src = (info or {}).get("source")
+    if src:
+        return src["name"], True
+    if name.lower().endswith(PROXY_SUFFIX):
+        return name[: -len(PROXY_SUFFIX)], True
+    stem = Path(name).stem
+    for s in _PROXY_STEM_SUFFIXES:
+        if stem.lower().endswith(s):
+            return stem[: -len(s)], True
+    return name, False
 
 
 def audio_proxy(path: Path, proxy_path: Path):

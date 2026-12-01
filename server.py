@@ -138,9 +138,15 @@ class Clip:
             self._wave = json.loads(self.wave_path.read_text())
         return self._wave
 
+    def original(self) -> tuple[str, bool]:
+        """(file name of the original this clip stands for, whether this clip is a proxy)"""
+        return media.source_name(self.path.name, self._info)
+
     def summary(self) -> dict:
         info = self._info or {}
-        return {"id": self.id, "name": self.name, "duration": info.get("duration"), "fps": info.get("fps"),
+        original, proxy = self.original()
+        return {"id": self.id, "name": self.name, "original": original, "proxy": proxy,
+                "duration": info.get("duration"), "fps": info.get("fps"),
                 "width": info.get("width"), "height": info.get("height"), "has_video": info.get("has_video", True),
                 "timecode": info.get("timecode"), "tc_seconds": info.get("tc_seconds"),
                 "path": str(self.path), "remote": self.remote, "media": self.media, "asr": self.asr, "regaze": self.regaze,
@@ -709,6 +715,12 @@ def new_token():
     return {"token": TOKENS.create(u["sub"], u["email"]), "url": AUTH_CFG.public_url}
 
 
+@app.post("/api/heartbeat")
+def heartbeat():
+    """The web app's sign that someone is using it; any non-poll request resets the idle clock."""
+    return {"ok": True}
+
+
 @app.get("/healthz")
 def healthz():
     busy = any(p.busy() for p in ALL.values() if not p.closed)
@@ -801,7 +813,16 @@ def export(body: dict = Body(...)):
         raise HTTPException(400, "Nothing to export")
     # Hosted: the footage the editor cuts with is on their own machine, so paths point into the folder they name.
     root = Path((body.get("media_root") or "").strip() or "/") if CLOUD else None
-    clips = {cid: {"path": root / c.path.name if root else c.path, "name": c.path.name, "info": c.info()} for cid, c in p.clips.items()}
+    clips = {}
+    for cid, c in p.clips.items():
+        info, (original, proxy) = c.info(), c.original()
+        src = info.get("source") or {}
+        if root and src.get("width") and src.get("height"):
+            info = {**info, "width": src["width"], "height": src["height"]}
+        # Hosted: point at the editor's own copy of the original. A proxy whose original extension isn't known
+        # (Premiere-style "_Proxy") keeps its own name, and Link Media fixes it up.
+        fname = original if root and Path(original).suffix else c.path.name
+        clips[cid] = {"path": root / fname if root else c.path, "name": fname, "info": info}
     name = body.get("name") or f"amilooking {datetime.now():%Y-%m-%d %H%M}"
     xml = premiere.build(name, ranges, clips, float(body.get("seq_fps") or 29.97))
     return _save_export(p, name, ".xml", xml, "application/xml")
@@ -827,11 +848,12 @@ def premiere_send(body: dict = Body(...)):
             continue
         info = c.info()
         fps = info["fps"] if info.get("has_video", True) else audio_fps
-        ranges.append({"path": str(c.path), "name": c.path.name, "start": r["start"],
+        original, proxy = c.original()
+        ranges.append({"path": str(c.path), "name": original, "proxy": proxy, "start": r["start"],
                        "end": min(r["end"], info["duration"]), "markers": r.get("markers", []),
                        "has_video": info.get("has_video", True), "has_audio": info["has_audio"],
                        "fps": fps, "frame_ticks": _frame_ticks(fps), "duration": info["duration"],
-                       "size": c.path.stat().st_size if c.path.exists() else None})
+                       "size": c.path.stat().st_size if c.path.exists() and not proxy else None})
     if not ranges:
         raise HTTPException(400, "Nothing to send")
     job = {"id": f"{time.time():.3f}", "name": body.get("name") or "amilooking selects",

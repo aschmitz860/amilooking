@@ -13,6 +13,7 @@ It runs two ways:
 
 - [What it does](#what-it-does)
 - [Quick start for teammates (hosted)](#quick-start-for-teammates-hosted)
+- [Uploading proxies instead of originals](#uploading-proxies-instead-of-originals)
 - [Quick start on your Mac](#quick-start-on-your-mac)
 - [Your first review, step by step](#your-first-review-step-by-step)
 - [Reading the scores](#reading-the-scores)
@@ -36,12 +37,29 @@ It runs two ways:
 
 1. **Accept the invite.** Your admin adds you, and you get an email with the link and a temporary password. Sign in, then choose your own password.
 2. **Wake the server if it's asleep.** If nobody has used it for 30 minutes it switches off to save money. Signing in wakes it, which takes about two minutes, and the page shows progress.
-3. **Start a review.** Name it, drag in your clips, and paste or load your script. Big files are fine: they upload in the background and processing starts as each one lands.
+3. **Start a review.** Name it, drag in your clips, and paste or load your script. Files upload in the background, and processing starts as each one lands. For long camera recordings, [upload proxies](#uploading-proxies-instead-of-originals) instead.
 4. **Review and export** as described [below](#your-first-review-step-by-step).
 
 Your reviews are private to you. Delete ones you're done with: their footage takes up space on the shared server.
 
 To use the **Premiere panel** with the hosted version, open **Account** in amilooking to download the panel and copy your personal token. Then follow [Premiere panel setup](#premiere-panel).
+
+## Uploading proxies instead of originals
+
+A 10 GB camera file can take a long time to upload. A 720p proxy of the same recording is about 1 GB an hour, and amilooking reviews it just as well: the transcript, eye contact and timings are the same. Exports and the Premiere panel still point at your original files.
+
+1. Install ffmpeg once: `brew install ffmpeg`.
+2. In Terminal, run this with your footage folder (or drag the folder into the window after the command):
+
+   ```bash
+   bash <(curl -fsSL https://raw.githubusercontent.com/aschmitz860/amilooking/main/tools/make-proxies.sh) ~/Footage/Shoot
+   ```
+
+   It uses your Mac's hardware encoder, keeps the timecode and audio, and writes `C0122.MP4.proxy.mp4` and so on into an `amilooking proxies` folder inside the footage folder. With no folder given, it asks you to choose one.
+3. Upload the `.proxy.mp4` files to your review. Clips show the original name with a **proxy** tag.
+4. Keep the originals where they are. When you build in Premiere, the panel finds them by name in the project or in your media folder. Premiere XML exports name the original files at their full resolution.
+
+Proxies made by Premiere (`C0122_Proxy.mov`) also work. They're matched to the original by name without the extension.
 
 ## Quick start on your Mac
 

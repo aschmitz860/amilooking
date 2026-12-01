@@ -11,7 +11,7 @@ async function apiError(r) {
   let d = r.statusText;
   try { d = (await r.json()).detail || d; } catch {}
   if (r.status === 401) connection('signedout');
-  else if ([502, 503, 504].includes(r.status)) connection('asleep');
+  else if ([502, 503, 504].includes(r.status)) checkAwake();
   const e = new Error(d);
   e.status = r.status;
   return e;
@@ -33,11 +33,35 @@ function connection(st) {
   const msgs = {
     lost: 'Lost connection to amilooking. Your picks are saved. Reconnecting…',
     signedout: 'You were signed out. <button onclick="location.href=\'/auth/login?next=/\'">Sign in again</button>',
-    asleep: 'The server went to sleep after a while unused. <button onclick="location.reload()">Wake it up</button>',
+    asleep: 'The server went to sleep after 30 minutes with nobody using it. Your work is saved. <button onclick="location.reload()">Wake it up</button>',
   };
   el.innerHTML = msgs[st] || '';
   el.classList.toggle('hidden', st === 'ok');
 }
+
+// A 5xx can be a restart or a hiccup; only the wake page's own answer means the server is really asleep.
+let checking = null;
+function checkAwake() {
+  if (!S.state?.cloud) return connection('lost');
+  checking ||= fetch('/healthz', { cache: 'no-store' }).then(async (r) => {
+    let d = {};
+    try { d = await r.json(); } catch {}
+    connection(d.asleep ? 'asleep' : r.ok ? 'ok' : 'lost');
+  }).catch(() => connection('lost')).finally(() => { checking = null; });
+}
+
+// The server stops 30 minutes after the last sign of someone using it. Polling doesn't count, so the
+// page says so itself while you're active, uploading, or playing video, even in a background tab.
+let lastInput = Date.now();
+for (const ev of ['pointerdown', 'keydown', 'wheel', 'pointermove']) {
+  addEventListener(ev, () => { lastInput = Date.now(); }, { passive: true, capture: true });
+}
+setInterval(() => {
+  if (!S.state?.cloud || connState === 'asleep' || connState === 'signedout') return;
+  const uploading = Object.values(S.uploading || {}).some((u) => !u.done && !u.error);
+  const playing = typeof video !== 'undefined' && !video.paused;
+  if (Date.now() - lastInput < 120000 || uploading || playing) api.post('/api/heartbeat').catch(() => {});
+}, 60000);
 
 const DEFAULTS = {
   split: 'sentence',
@@ -248,7 +272,7 @@ const spokenLines = () => (S.A?.lines || []).filter((l) => !l.header && l.n > 0)
 const lineByIdx = (i) => S.A?.lines[i];
 const pickedId = (lineIdx) => S.state.picks?.[lineByIdx(lineIdx)?.key];
 const scoreClass = (x) => (x >= 75 ? 'good' : x >= 50 ? 'mid' : 'bad');
-const clipName = (id) => (S.state?.clips || []).find((c) => c.id === id)?.name || id;
+const clipName = (id) => { const c = (S.state?.clips || []).find((x) => x.id === id); return c ? (c.proxy ? c.original : c.name) : id; };
 const clipInfo = (id) => (S.state?.clips || []).find((c) => c.id === id);
 const isAudio = (id) => clipInfo(id)?.has_video === false;
 const fmtSize = (b) => (b == null ? '' : b > 1e9 ? `${(b / 1e9).toFixed(1)} GB` : b > 1e6 ? `${(b / 1e6).toFixed(1)} MB` : `${Math.round(b / 1e3)} KB`);
@@ -306,7 +330,7 @@ async function poll() {
       renderLeft();
     }
     pollFails = 0;
-    if (connState === 'lost') connection('ok');
+    if (connState === 'lost' || connState === 'asleep') connection('ok');
   } catch (e) {
     console.warn(e);
     if (e.status === 401 || [502, 503, 504].includes(e.status)) return;
@@ -812,7 +836,7 @@ function openStatus() {
     ${weak.length ? `<div class="notice">Some transcripts are drafts made with the smaller <b>${esc(weak.join(', '))}</b> model, because <b>${esc(st.whisper_model)}</b> wasn't available.
       They're redone automatically once it is.${st.cloud ? '' : ` To download it, run <code>.venv/bin/python -c "from faster_whisper import WhisperModel; WhisperModel('${esc(st.whisper_model)}')"</code> and restart.`}</div>` : ''}
     <table class="status-table"><tr><th>Clip</th><th>Preview & eye tracking</th><th>Transcript</th></tr>
-    ${clips.map((c) => `<tr><td class="nm" title="${esc(c.name)}">${esc(c.name)}</td>
+    ${clips.map((c) => `<tr><td class="nm" title="${esc(c.name)}">${esc(clipName(c.id))}</td>
       <td>${stageLabel(c.regaze?.status === 'running' ? { ...c.regaze, status: 'running' } : c.media, c.regaze?.status === 'running' ? 're-checking' : '')}</td>
       <td>${S.state.started === false ? '<span class="stat">starts when you open the review</span>' : stageLabel(c.asr, '')}</td></tr>
       ${isFailed(c) ? `<tr class="errrow"><td colspan="3"><b>${esc(friendlyError(c.media.error || c.asr.error))}</b>
@@ -898,7 +922,7 @@ function renderClips(head, el) {
     const eye = S.looking[c.id] && c.duration ? eyeFraction(c.id, 0, c.duration) : null;
     const takes = (S.A?.segments || []).filter((s) => s.clip === c.id && !s.partial).length;
     return `<div class="clip ${c.id === S.clip ? 'sel' : ''}" data-clip="${c.id}">
-      <div class="cn" title="${esc(c.name)}">${esc(c.name)}</div>
+      <div class="cn" title="${esc(c.name)}">${esc(clipName(c.id))}${c.proxy ? ' <span class="tag proxy">proxy</span>' : ''}</div>
       <div class="cm"><span>${fmt(c.duration)}</span>${c.has_video === false ? '<span>audio</span>' : ''}${c.remote ? '<span title="Downloaded from Aspera">Aspera</span>' : ''}${eye != null ? `<span>eye ${pct(eye)}</span>` : ''}${takes ? `<span>${takes} takes</span>` : ''}</div>
       <div class="cm">${statHtml('preview', c.media)}${statHtml('transcript', c.asr)}</div></div>`;
   }).join('') || '<div class="empty-note">No clips</div>';
@@ -955,7 +979,7 @@ function renderTakes(head, el) {
       <canvas data-mini="${s.id}" role="img" aria-label="Eye contact over this take"></canvas>
       <div class="meta">${meta.join('<span>·</span>')}</div>
       <div class="actions"><button class="${s.id === pid ? 'on' : ''}" data-act="pick" aria-pressed="${s.id === pid}"
-          title="${S.settings.advance ? 'Use this take in the export, then go to the next line (Shift+Enter to stay)' : 'Use this take in the export'}">${s.id === pid ? '★ Picked' : '☆ Pick'} <kbd>↵</kbd></button>
+          title="${S.settings.advance ? 'Use this take in the export, then go to the next line (Shift+Enter to stay)' : 'Use this take in the export'}">${s.id === pid ? '✓ Picked' : 'Pick'} <kbd>↵</kbd></button>
         <button data-act="reject" aria-pressed="${rejected}" title="Skip this take: it moves down the ranking and is never auto-filled">${rejected ? 'Unreject' : 'Reject'} <kbd>X</kbd></button></div></div>`;
   }).join('');
   el.setAttribute('role', 'listbox');
@@ -987,7 +1011,7 @@ function renderTakes(head, el) {
 
 function renderClipSide(head, el) {
   const c = clipInfo(S.clip);
-  head.innerHTML = `<span class="grow">${c ? esc(c.name) : 'Clip'}</span>`;
+  head.innerHTML = `<span class="grow">${c ? esc(clipName(c.id)) : 'Clip'}</span>`;
   if (!c) { el.innerHTML = ''; return; }
   const shown = S.state.cloud ? c.name : c.path;
   const source = `<div class="section"><h4>Source</h4><div class="src-path" title="${esc(shown)}">${esc(shown)}</div>
@@ -1411,7 +1435,9 @@ async function openSetup(fresh = !inSetup()) {
   const cloud = S.state?.cloud;
   const takes = cloud
     ? `<label class="dropzone" id="drop-media" tabindex="0"><input type="file" id="media-input" multiple accept="${MEDIA_TYPES}" hidden>
-        <span><b>Drag your clips here</b> or click to choose files</span><span class="dim">Video or audio. Big files are fine; they upload in the background.</span></label>`
+        <span><b>Drag your clips here</b> or click to choose files</span><span class="dim">Video or audio. Uploads run in the background.</span></label>
+      <div class="hint" style="margin:6px 0 0">Big camera files? <button class="link" onclick="openProxyHelp()">Upload small proxies instead</button>: much faster, and your cut still links to the originals.</div>
+      <div id="big-files"></div>`
     : `<div class="row"><button onclick="setupFiles()">Choose files…</button><button onclick="setupFolder()">Choose a folder…</button>
         <button onclick="setupAspera()" title="Download clips from IBM Aspera on Cloud">From Aspera…</button></div>`;
   modal(`<h3 id="modal-title">${cloud ? esc(S.state.name || 'New review') : 'New review'}</h3>
@@ -1436,9 +1462,9 @@ async function openSetup(fresh = !inSetup()) {
   $('#script-input').addEventListener('change', (e) => e.target.files[0] && loadScriptFile(e.target.files[0]));
   dropTarget($('#script-text'), (files) => files[0] && loadScriptFile(files[0]));
   if (cloud) {
-    $('#media-input').addEventListener('change', (e) => { uploadFiles([...e.target.files]); e.target.value = ''; });
+    $('#media-input').addEventListener('change', (e) => { addMedia([...e.target.files]); e.target.value = ''; });
     $('#drop-media').addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); $('#media-input').click(); } });
-    dropTarget($('#drop-media'), uploadFiles);
+    dropTarget($('#drop-media'), addMedia);
   }
   renderSetup();
 }
@@ -1470,7 +1496,7 @@ function renderSetup() {
       <span class="dim">${u.error ? `<span class="err">✕ ${esc(u.error)}</span>` : u.done ? 'uploaded, copying…' : `<span class="pb"><i style="width:${(u.sent / u.size) * 100}%"></i></span> ${pct(u.sent / u.size)}`}</span>
       ${u.done || u.error ? '<span></span>' : `<button class="small x" aria-label="Cancel upload of ${esc(u.name)}" data-cancel="${esc(u.id)}">✕</button>`}</div>`),
     ...serverUps.filter((u) => !ups.some((x) => x.final === u.name)).map((u) => `<div class="sf"><span class="nm">⬆ ${esc(u.name)}</span><span class="dim">${fmtSize(u.size)}</span><span class="dim">copying…</span><span></span></div>`),
-    ...clips.map((c) => `<div class="sf"><span class="nm" title="${esc(cloud ? c.name : c.path)}">${c.has_video === false ? '🎙' : '🎬'} ${esc(c.name)}</span>
+    ...clips.map((c) => `<div class="sf"><span class="nm" title="${esc(cloud ? c.name : c.path)}">${c.has_video === false ? '🎙' : '🎬'} ${esc(c.proxy ? c.original : c.name)}${c.proxy ? ' <span class="tag proxy">proxy</span>' : ''}</span>
       <span class="dim">${c.duration ? fmt(c.duration) : ''}</span><span class="dim">${status(c)}</span>
       ${cloud || S.setup.files.length ? `<button class="small x" aria-label="Remove ${esc(c.name)}" data-rm="${esc(cloud ? c.id : c.path)}">✕</button>` : '<span></span>'}</div>`),
   ].join('') + (clips.length ? `<div class="dim" style="margin-top:4px">${clips.length} file${clips.length > 1 ? 's' : ''}${cloud ? '' : ` in ${esc(S.state.folder)}`}</div>`
@@ -1621,6 +1647,43 @@ async function openReview(id) {
 }
 
 const UPLOAD_CONCURRENCY = 4;
+
+const BIG_FILE = 1.5e9;
+const isProxyName = (n) => /\.proxy\.mp4$|[_\- ]proxy\.[a-z0-9]+$/i.test(n);
+
+// Uploads small files right away; for big originals, offers to make proxies first.
+function addMedia(files) {
+  const big = files.filter((f) => f.size > BIG_FILE && !isProxyName(f.name));
+  const small = files.filter((f) => !big.includes(f));
+  if (small.length) uploadFiles(small);
+  const el = $('#big-files');
+  if (!big.length || !el) return;
+  const total = big.reduce((a, f) => a + f.size, 0);
+  el.innerHTML = `<div class="notice">${big.length === 1 ? `<b>${esc(big[0].name)}</b> is` : `${big.length} files are`} ${fmtSize(total)}.
+    Uploading proxies instead is usually 10–20× faster.
+    <div class="row" style="margin-top:6px"><button class="small primary" id="big-proxy">Show me how</button>
+    <button class="small" id="big-anyway">Upload the original${big.length > 1 ? 's' : ''} anyway</button></div></div>`;
+  $('#big-proxy').onclick = () => { el.innerHTML = ''; openProxyHelp(); };
+  $('#big-anyway').onclick = () => { el.innerHTML = ''; uploadFiles(big); };
+}
+
+const PROXY_CMD = 'bash <(curl -fsSL https://raw.githubusercontent.com/aschmitz860/amilooking/main/tools/make-proxies.sh)';
+
+function openProxyHelp() {
+  const back = S.setup.active;
+  modal(`<h3>Upload proxies instead of originals</h3>
+    <div class="hint">A proxy is a small 720p copy of a clip, about 1 GB an hour instead of 10 GB or more. amilooking reviews it exactly the same way,
+      and exports and the Premiere panel link your cut back to the original files on your computer.</div>
+    <h5>1. Make the proxies on your Mac</h5>
+    <div class="hint" style="margin-top:0">Open <b>Terminal</b>, paste this, type a space, drag your footage folder into the window, and press Return.
+      It needs ffmpeg (<code>brew install ffmpeg</code>), and uses your Mac's video encoder, so it's fast.</div>
+    <div class="copy-row"><pre class="code" id="proxy-cmd">${esc(PROXY_CMD)}</pre><button class="small" id="proxy-copy">Copy</button></div>
+    <h5>2. Upload them</h5>
+    <div class="hint" style="margin-top:0">They're saved in an <b>amilooking proxies</b> folder inside your footage folder, named like <code>C0122.MP4.proxy.mp4</code>.
+      Drag those into the review. Keep the originals where they are: that's what Premiere will use.</div>
+    <div class="foot"><span class="grow"></span>${back ? '<button class="primary" onclick="openSetup(false)">Back to the review</button>' : '<button class="primary" onclick="closeModal()">Done</button>'}</div>`);
+  $('#proxy-copy').onclick = () => navigator.clipboard.writeText(PROXY_CMD).then(() => { $('#proxy-copy').textContent = 'Copied'; });
+}
 
 async function uploadFiles(files) {
   for (const file of files) {
@@ -1993,7 +2056,7 @@ function shotRows(fill) {
     if (seg?.fillers) notes.push(`${seg.fillers} filler(s)`);
     rows.push({
       order: rows.length + 1, line: n + 1, script: l.text,
-      file: c ? c.name.split('/').pop() : '', local: c?.path || '', aspera: c?.remote?.remote || '',
+      file: c ? clipName(c.id).split('/').pop() : '', local: S.state.cloud ? '' : c?.path || '', aspera: c?.remote?.remote || '',
       tcIn: seg ? sourceTC(seg.clip, inT) : '', tcOut: seg ? sourceTC(seg.clip, outT) : '',
       clipIn: seg ? fmt(inT) : '', duration: seg ? (outT - inT).toFixed(2) : '',
       take: seg ? (seg.partial ? 'partial' : seg.attempt) : '', score: seg?.score ?? '',

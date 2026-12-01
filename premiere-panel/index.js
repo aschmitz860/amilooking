@@ -29,8 +29,11 @@ function log(msg, cls = "") {
   $("log").appendChild(line);
   $("log").scrollTop = $("log").scrollHeight;
 }
-const phase = (msg, cls = "muted") => { $("phase").textContent = msg; $("phase").className = cls; };
+let step = "";
+const phase = (msg, cls = "muted") => { $("phase").textContent = msg; $("phase").className = cls; if (cls === "muted") step = msg; };
 const baseName = (p) => String(p).split(/[\\/]/).pop();
+/** "C0122.MP4.proxy.mp4", "C0122_Proxy.mov" and "C0122.MP4" all reduce to "c0122". */
+const stemOf = (name) => String(name).toLowerCase().replace(/\.proxy\.mp4$/, "").replace(/\.[a-z0-9]+$/, "").replace(/[_\- ]proxy$/, "");
 
 function timeout(ms) {
   return new Promise((_, reject) => setTimeout(() => reject(new Error("timed out")), ms));
@@ -204,8 +207,10 @@ async function scanFolder(folder, depth = 0, out = new Map()) {
     if (e.isFolder) await scanFolder(e, depth + 1, out);
     else {
       const k = e.name.toLowerCase();
-      if (!out.has(k)) out.set(k, []);
-      out.get(k).push(e);
+      for (const key of new Set([k, "~" + stemOf(k)])) {
+        if (!out.has(key)) out.set(key, []);
+        out.get(key).push(e);
+      }
     }
   }
   return out;
@@ -245,8 +250,9 @@ async function mediaItems(project) {
     const prev = byPath.get(path);
     // Prefer the master clip over subclips of the same file.
     if (!prev || (prev.name !== name && clip.name === name)) byPath.set(path, clip);
-    const k = name.toLowerCase();
-    if (!byName.has(k) || clip.name === name) byName.set(k, clip);
+    for (const k of [name.toLowerCase(), "~" + stemOf(name)]) {
+      if (!byName.has(k) || clip.name === name) byName.set(k, clip);
+    }
   }
   return { byPath, byName };
 }
@@ -267,22 +273,29 @@ async function importBin(project) {
   return null;
 }
 
-/** Finds a project item for each source: by path, then by file name in the project, then in the media folder. */
+/** Finds a project item for each source: by path, then by file name in the project, then in the media folder.
+ *  A proxy reviewed in the cloud resolves to its original by name, or failing that by name without extension. */
 async function resolveSources(project, ranges) {
   const sources = new Map();
   for (const r of ranges) if (!sources.has(r.path)) sources.set(r.path, r);
   let { byPath, byName } = await mediaItems(project);
   const found = new Map(), toImport = new Map(), missing = [];
   let scanned = null;
+  const notProxy = (c) => !/\.proxy\.mp4$/i.test(c.name);
   for (const [path, r] of sources) {
-    const name = baseName(path);
+    const name = job.remote ? r.name || baseName(path) : baseName(path);
     const hit = (!job.remote && byPath.get(path)) || byName.get(name.toLowerCase());
     if (hit) { found.set(path, hit); continue; }
     if (!job.remote) { toImport.set(path, path); continue; }
     if (mediaFolder && !scanned) { phase("Looking in your media folder…"); scanned = await scanFolder(mediaFolder); }
-    const cands = (scanned && scanned.get(name.toLowerCase())) || [];
+    let cands = ((scanned && scanned.get(name.toLowerCase())) || []).filter(notProxy);
+    if (!cands.length && r.proxy) {
+      const loose = byName.get("~" + stemOf(name));
+      if (loose) { found.set(path, loose); continue; }
+      cands = ((scanned && scanned.get("~" + stemOf(name))) || []).filter(notProxy);
+    }
     let pick = cands[0];
-    if (cands.length > 1 && r.size) {
+    if (cands.length > 1 && r.size && !r.proxy) {
       for (const c of cands) {
         try { if ((await c.getMetadata()).size === r.size) { pick = c; break; } } catch { /* keep the first */ }
       }
@@ -292,17 +305,32 @@ async function resolveSources(project, ranges) {
   }
   if (toImport.size) {
     phase(`Importing ${toImport.size} file${toImport.size > 1 ? "s" : ""}…`);
-    const bin = await importBin(project);
     const files = [...new Set(toImport.values())];
-    await project.importFiles(files, true, bin, false);
+    const before = new Set((await mediaItems(project)).byPath.keys());
+    if (!(await project.importFiles(files, true, null, false))) throw new Error("Premiere refused the import");
     ({ byPath, byName } = await mediaItems(project));
+    const imported = [];
     for (const [path, local] of toImport) {
       const hit = byPath.get(local) || byName.get(baseName(local).toLowerCase());
-      if (hit) found.set(path, hit);
-      else missing.push(baseName(path));
+      if (hit) { found.set(path, hit); if (!before.has(local)) imported.push(hit); }
+      else missing.push(job.remote ? sources.get(path).name || baseName(path) : baseName(path));
     }
+    await moveToBin(project, imported);
   }
   return { found, missing };
+}
+
+/** Tidies freshly imported clips into the amilooking bin; leaves them in the root if that fails. */
+async function moveToBin(project, items) {
+  if (!items.length) return;
+  try {
+    const bin = await importBin(project);
+    if (!bin) return;
+    const root = await project.getRootItem();
+    commit(project, "amilooking: move to bin", () => items.map((it) => root.createMoveItemAction(it, bin)));
+  } catch (e) {
+    log(`Imported to the project root (couldn't use the ${BIN_NAME} bin: ${e.message || e})`, "muted");
+  }
 }
 
 async function trackItems(sequence) {
@@ -493,6 +521,7 @@ function lockInputs(on) {
 async function runBuild() {
   if (building || !server) return;
   building = true;
+  step = "";
   lockInputs(true);
   const b = $("build");
   b.disabled = true;
@@ -502,8 +531,10 @@ async function runBuild() {
     await build();
   } catch (e) {
     const msg = String(e.message || e);
-    phase(e.status === 401 ? "Token not accepted. Make a new one in amilooking › Account." : e.status === 409 ? "No review is open in amilooking." : `Build failed: ${msg}`, "err");
-    log(msg, "err");
+    const where = step ? ` while ${step.replace(/…$/, "").replace(/^./, (c) => c.toLowerCase())}` : "";
+    phase(e.status === 401 ? "Token not accepted. Make a new one in amilooking › Account." : e.status === 409 ? "No review is open in amilooking." : `Build failed${where}: ${msg}`, "err");
+    log(`${msg}${where}`, "err");
+    if (e.stack) console.error(e.stack);
   } finally {
     building = false;
     lockInputs(false);
