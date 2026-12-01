@@ -59,6 +59,16 @@ def script_terms(script: str, limit: int = 40) -> str:
     return " ".join(out[:limit])
 
 
+def _device() -> tuple[str, str]:
+    try:
+        import ctranslate2
+        if ctranslate2.get_cuda_device_count() > 0:
+            return "cuda", "float16"
+    except Exception:
+        pass
+    return "cpu", "int8"
+
+
 def get_model():
     """Loads the best model already on disk. Downloads only when nothing is cached: on some networks
     huggingface.co accepts the connection and then never answers, which would stall transcription."""
@@ -74,7 +84,8 @@ def get_model():
                 name = MODEL_NAME
             elif name != MODEL_NAME:
                 print(f"[amilooking] {MODEL_NAME} isn't downloaded; using cached {name}", flush=True)
-            _model = WhisperModel(name, device="cpu", compute_type="int8", local_files_only=name != MODEL_NAME or is_cached(name))
+            device, compute = _device()
+            _model = WhisperModel(name, device=device, compute_type=compute, local_files_only=name != MODEL_NAME or is_cached(name))
             _model_name = name
     return _model
 

@@ -5,24 +5,51 @@
   <style>
     body { margin: 0; padding: 12px; color: var(--uxp-host-text-color); font-size: 12px; }
     .row { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+    .grow { flex: 1; }
     .dot { width: 8px; height: 8px; border-radius: 4px; background: #c33; flex-shrink: 0; }
     .dot.on { background: #3a3; }
+    .dot.wait { background: #d90; }
     .card { border: 1px solid var(--uxp-host-border-color); border-radius: 4px; padding: 10px; margin-bottom: 12px; }
     .card h3 { margin: 0 0 4px; font-size: 13px; }
     .muted { color: var(--uxp-host-text-color-secondary); }
+    .hidden { display: none; }
     sp-radio-group { margin-bottom: 6px; }
-    #build { width: 100%; margin: 6px 0 12px; }
+    sp-textfield { width: 100%; margin-bottom: 6px; }
+    #build { width: 100%; margin: 6px 0 4px; }
+    #phase { min-height: 16px; margin-bottom: 8px; }
     #log { font-family: Menlo, monospace; font-size: 11px; white-space: pre-wrap; max-height: 260px; overflow-y: auto; }
+    #missing div { font-family: Menlo, monospace; font-size: 11px; }
     .err { color: #e66; }
     .ok { color: #6c6; }
+    .warn { color: #e9a23b; }
+    a { color: #4b9cf5; cursor: pointer; }
   </style>
 </head>
 <body>
-  <div class="row"><div id="dot" class="dot"></div><span id="conn">Looking for amilooking…</span></div>
+  <div class="row"><div id="dot" class="dot"></div><span id="conn" class="grow">Looking for amilooking…</span><a id="open-settings">Settings</a></div>
+
+  <div id="settings" class="card hidden">
+    <h3>Connect to</h3>
+    <sp-radio-group id="mode" selected="local" column>
+      <sp-radio value="local" checked>amilooking on this computer</sp-radio>
+      <sp-radio value="cloud">Team server</sp-radio>
+    </sp-radio-group>
+    <div id="cloud-fields" class="hidden">
+      <sp-textfield id="url" placeholder="https://….cloudfront.net"></sp-textfield>
+      <sp-textfield id="token" type="password" placeholder="Panel token (amilooking › Account)"></sp-textfield>
+    </div>
+    <div class="row"><sp-button id="save" variant="cta" size="s">Save & test</sp-button><span id="test" class="muted"></span></div>
+  </div>
 
   <div class="card">
     <h3 id="job-name">Nothing sent yet</h3>
-    <div id="job-meta" class="muted">In amilooking, open Export and click “Send to Premiere”.</div>
+    <div id="job-meta" class="muted">In amilooking, open Export and choose Premiere panel.</div>
+  </div>
+
+  <div id="media" class="card hidden">
+    <h3>Media folder</h3>
+    <div class="muted">The panel looks here for files that aren't in this Premiere project yet, matching them by name.</div>
+    <div class="row" style="margin-top:6px"><span id="media-path" class="grow muted">Not set</span><sp-button id="pick-media" size="s" variant="secondary">Choose…</sp-button></div>
   </div>
 
   <sp-radio-group id="target" selected="new" column>
@@ -32,6 +59,8 @@
   <sp-checkbox id="markers" checked>Add markers</sp-checkbox>
 
   <sp-button id="build" variant="cta" disabled>Build</sp-button>
+  <div id="phase" class="muted"></div>
+  <div id="missing" class="card hidden"></div>
 
   <div id="log"></div>
 

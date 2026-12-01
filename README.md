@@ -1,32 +1,53 @@
 # amilooking
 
-**Find the best take of every line — fast.** amilooking is a local review tool for on-camera pieces and voiceovers. Drop in your raw takes and your script, and it transcribes everything, matches each take to the line it covers, scores it for accuracy, fluency and eye contact, and lets you pick winners and send them straight to Premiere.
+**Find the best take of every line, fast.** amilooking is a review tool for on-camera pieces and voiceovers. Bring in your raw takes and your script. It transcribes everything, matches each take to the line it covers, and scores each take for script accuracy, fluency and eye contact. You pick the winners and send them straight to Premiere.
 
-Everything runs on your Mac. No footage, audio or script ever leaves the machine.
+It runs two ways:
+
+- **On your Mac.** Nothing leaves the machine. Best for a single editor working off local drives.
+- **As a team server on AWS.** Everyone signs in from a browser, uploads clips, and the heavy lifting runs on a GPU. The server sleeps when nobody's using it, so you only pay while it's running.
 
 ![amilooking reviewing four takes of a line: script on the left, player with eye-contact badge and timeline, the takes stacked word by word, and ranked take cards on the right](docs/screenshot.png)
 
 ---
 
+## Contents
+
+- [What it does](#what-it-does)
+- [Quick start for teammates (hosted)](#quick-start-for-teammates-hosted)
+- [Quick start on your Mac](#quick-start-on-your-mac)
+- [Your first review, step by step](#your-first-review-step-by-step)
+- [Reading the scores](#reading-the-scores)
+- [Keyboard shortcuts](#keyboard-shortcuts)
+- [Getting your cut into Premiere](#getting-your-cut-into-premiere)
+- [Running your own team server](#running-your-own-team-server)
+- [Troubleshooting](#troubleshooting)
+- [How it works](#how-it-works)
+- [Licences and credits](#licences-and-credits)
+
 ## What it does
 
-- **Script matching.** Each spoken take is aligned word by word to your script, so you see which line it covers, what was skipped, swapped or added, and where the fillers ("um", "so", "like") are.
-- **Take ranking.** Takes are ranked per line by a weighted mix of eye contact, script accuracy, fluency and recency (later takes are usually better). All weights are adjustable.
-- **Eye-contact detection.** A gaze-estimation model reads where you're looking in every frame and highlights the stretches where you're on the lens — and, crucially, catches the moments you glance down at your notes.
-- **Stacked takes.** See every take of a line stacked on top of each other, lined up by word or by time, with the eye-contact stretches colour-coded. Click any word to play from there.
-- **Picks and rejects.** Pick one take per line, reject the bad ones. Picks survive script edits — they move to the matching line automatically.
-- **Premiere export.** Export your picks as a Premiere sequence (XML) with handles, plus a shot list as CSV or HTML.
-- **Starts working immediately.** Previews are playable while they're still being built, and new files dropped into the folder are picked up automatically.
-- **Aspera on Cloud.** Optionally pull clips straight from an Aspera on Cloud workspace into a project.
+- **Script matching.** Each take is aligned word by word to your script, so you can see which line it covers, what was skipped, changed or added, and where the fillers ("um", "so", "like") are.
+- **Take ranking.** Takes are ranked per line by a mix of eye contact, script accuracy, fluency and a small bonus for later attempts. Hover a score to see how it was made, and change the weights in Settings.
+- **Eye-contact detection.** A gaze model checks where you're looking in every frame and flags the moments you glance down at your notes.
+- **Stacked takes.** Every take of a line is stacked word by word or by time, with eye contact colour-coded. Click any word to play from there.
+- **Picks, rejects and undo.** Pick one take per line, reject the bad ones, and undo with ⌘Z. Picks follow the audio when you edit the script.
+- **Premiere.** A panel builds the sequence right in Premiere, with markers. Or export a Premiere XML file or a shot list.
 
-## Requirements
+## Quick start for teammates (hosted)
 
-- macOS (Apple Silicon recommended — the gaze model runs on the Neural Engine via CoreML)
-- Python 3.12
-- [ffmpeg](https://ffmpeg.org) — `brew install ffmpeg`
-- Optional, for Aspera: [`ascli`](https://github.com/IBM/aspera-cli) — `gem install aspera-cli`
+1. **Accept the invite.** Your admin adds you, and you get an email with the link and a temporary password. Sign in, then choose your own password.
+2. **Wake the server if it's asleep.** If nobody has used it for 30 minutes it switches off to save money. Signing in wakes it, which takes about two minutes, and the page shows progress.
+3. **Start a review.** Name it, drag in your clips, and paste or load your script. Big files are fine: they upload in the background and processing starts as each one lands.
+4. **Review and export** as described [below](#your-first-review-step-by-step).
 
-## Quick start
+Your reviews are private to you. Delete ones you're done with: their footage takes up space on the shared server.
+
+To use the **Premiere panel** with the hosted version, open **Account** in amilooking to download the panel and copy your personal token. Then follow [Premiere panel setup](#premiere-panel).
+
+## Quick start on your Mac
+
+You need macOS (Apple Silicon recommended), Python 3.12 and [ffmpeg](https://ffmpeg.org) (`brew install ffmpeg`).
 
 ```bash
 git clone https://github.com/aschmitz860/amilooking.git
@@ -34,9 +55,9 @@ cd amilooking
 ./run.sh
 ```
 
-The first run creates a virtualenv, installs dependencies and downloads the models (~90 MB for face and gaze, plus the Whisper speech model). Your browser opens at <http://127.0.0.1:8777>.
+The first run creates a virtualenv, installs dependencies and downloads the models: about 90 MB for face and gaze, plus the Whisper speech model. Your browser then opens at <http://127.0.0.1:8777>.
 
-You can also open a folder of clips directly:
+You can also open a folder of clips straight away:
 
 ```bash
 ./run.sh ~/Footage/my-standup --port 8777
@@ -48,95 +69,188 @@ You can also open a folder of clips directly:
 | `--port` | Port to serve on (default `8777`) |
 | `--no-browser` | Don't open a browser tab |
 
-## Workflow
+## Your first review, step by step
 
-1. **New review…** — pick your video or audio files (or a whole folder).
-2. **Add your script** — paste it, or load a `.txt`, `.md`, `.docx`, `.doc`, `.rtf`, `.odt` or `.html` file. Lines starting with `#` are treated as headers.
-3. **Open** — transcription starts, using the script to get names and unusual words right. Previews and gaze tracking start immediately.
-4. **Review** — step through lines, compare takes, pick and reject.
-5. **Export** — send picks to Premiere as an XML sequence, or save a shot list.
+1. **New review…** Bring in your takes. On a Mac, choose files or a folder. On the team server, drag them onto the drop zone.
+2. **Add your script.** Paste it, or load a Word, text, RTF, OpenDocument or HTML file.
+   - Lines starting with `#` are section headers.
+   - Text in `[brackets]` is treated as a note, not speech.
+   - Choose whether each *sentence* or each *line of the script* becomes something to pick a take for.
+3. **Open the review.** Transcription starts, using your script to get names and unusual words right. You can start reviewing as soon as the first clip is done. The header pill shows progress, and you can click it for details on each clip.
+4. **Pick takes.** On the left is your script, with ★ next to lines you've picked. On the right are the takes for the selected line, best first.
+   - Press `Space` to play and `←` `→` to compare takes.
+   - Press `↵` to pick. That moves you to the next line, and `⇧↵` picks and stays.
+   - Press `X` to reject a take and `N` to jump to the next line without a pick.
+   - Made a mistake? `⌘Z`.
+5. **Export.** When every line has a pick, click **Export to Premiere**. See [Getting your cut into Premiere](#getting-your-cut-into-premiere).
 
 Supported formats: `.mp4 .mov .m4v .mkv .webm .avi .mts .m2ts .mxf` for video and `.wav .aif .aiff .mp3 .m4a .aac .flac .bwf .caf` for audio.
 
+## Reading the scores
+
+Each take gets a score out of 100. Hover it for the breakdown.
+
+| Bar | What it measures |
+| --- | --- |
+| **Eye** | Share of the take spent looking into the lens (video only) |
+| **Script** | How closely the words match the script, and how much of the line is covered |
+| **Fluency** | Fewer fillers and extra words is better |
+| **Later** | A small bonus for later attempts, which are usually better |
+
+Takes that cover less than 60% of a line, such as false starts, are *partial* and hidden unless you tick **show partial**. The take order is frozen while you're on a line, so the numbers don't shuffle under you. It updates when you move on.
+
+If eye contact looks wrong, for example because the camera was off to one side, switch to the **Clips** view, pause on a frame where you're looking into the lens, and press `C`. `⇧C` applies that to every clip. The finer controls are under **Settings › Advanced**.
+
 ## Keyboard shortcuts
 
-**Script view**
+Press `?` in the app for the full list.
 
 | Key | Action |
 | --- | --- |
-| `↑` `↓` | Previous / next line |
-| `←` `→` | Previous / next take |
+| `↑` `↓` | Previous / next line (Script) or clip (Clips) |
+| `←` `→` | Previous / next take, or eye-contact stretch |
 | `1`–`9` | Jump to take |
+| `↵` / `⇧↵` | Pick and go to the next line / pick and stay |
+| `X` | Reject take |
+| `N` | Next line without a pick |
+| `R` | Replay take |
 | `Space` | Play / pause |
 | `J` `K` `L` | Reverse / pause / forward (press again to go faster) |
-| `R` | Replay take |
-| `↵` | Pick take |
-| `X` | Reject take |
-| `Tab` | Switch to clips view |
+| `,` `.` | Step one frame |
+| `V` | Switch between Script and Clips |
+| `⌘Z` / `⌘⇧Z` | Undo / redo a pick or reject |
+| `C` / `⇧C` | Clips view: this frame is me looking at the lens / use it for every clip |
 
-**Clips view**
+## Getting your cut into Premiere
 
-| Key | Action |
+The Export dialog has three options:
+
+- **Premiere panel.** Builds the sequence in Premiere for you, with a marker at each line and wherever you look away (handy cut points for B-roll). Best option.
+- **Premiere XML file.** Works with any Premiere version: use **File › Import**. On the team server, enter the folder your copies of the clips are in, so the XML points at them.
+- **Shot list.** A printable page or CSV with source timecode and transcript for every pick, for a producer or an edit assistant.
+
+Lines without a pick can be filled with the top-scored take. Those are marked **AUTO** in the markers, so you know nobody reviewed them.
+
+### Premiere panel
+
+The panel needs Premiere Pro 25.6 or later.
+
+1. **Install it.** On a Mac running amilooking locally, run `premiere-panel/install.sh`. With the team server, download `amilooking.ccx` from **Account** and double-click it. Then restart Premiere.
+2. **Open it.** Choose **Window › UXP Plugins › amilooking**.
+3. **Connect.** It finds amilooking on this computer by itself. For the team server, open the panel's **Settings**, choose **Team server**, and paste the URL and your token from **Account**.
+4. **Build.** In amilooking, choose **Export › Premiere panel › Send to Premiere**, then click **Build** in the panel.
+   - It uses clips already in your Premiere project, matching them by file name.
+   - Anything missing is imported from the **media folder** you choose, into an `amilooking` bin.
+   - It either creates a new sequence that matches your footage, or overwrites the active sequence from the playhead. If that would write over existing clips, it asks first.
+
+## Running your own team server
+
+`infra/` holds Terraform for the whole setup:
+
+- One GPU instance (g4dn, NVIDIA T4) running the app in Docker. It does transcription, encoding and gaze tracking on the GPU.
+- CloudFront in front, with HTTPS.
+- Cognito for sign-in. Only people you invite can get in.
+- An S3 bucket for uploads.
+- A small Lambda that shows a sign-in page and starts the instance when someone signs in while it's asleep.
+
+The instance stops itself after 30 minutes with no activity and no processing. It also has a 12-hour cap per wake, in case something keeps it busy.
+
+### What it costs
+
+Costs are US East on-demand prices at the time of writing.
+
+| | Cost |
 | --- | --- |
-| `↑` `↓` | Previous / next clip |
-| `←` `→` | Previous / next eye-contact chunk |
-| `Space` | Play / pause |
-| `J` `K` `L` | Reverse / pause / forward |
-| `C` | Calibrate camera direction to this frame |
-| `⇧C` | Calibrate all clips to this frame |
-| `Tab` | Switch to script view |
+| GPU instance (g4dn.2xlarge) | $0.75 per hour, **only while awake** |
+| Disk (100 GB gp3) | about $8 a month |
+| Public IPv4 address | about $3.60 a month |
+| S3, CloudFront, Lambda, Cognito | cents a month for a small team |
 
-## How eye contact is detected
+So a quiet month costs about $12. A month with 40 hours of use costs about $42. The worst case for a single wake is about $9, if the 12-hour cap is reached. For a cheaper server, set `instance_type = "g4dn.xlarge"`, which costs $0.53 an hour and processes a little slower.
 
-1. **MediaPipe Face Landmarker** finds the face and detects blinks.
-2. **MobileGaze ResNet-34** ([yakhyo/gaze-estimation](https://github.com/yakhyo/gaze-estimation)) estimates gaze direction from a high-resolution face crop, at 10 frames per second.
-3. The camera direction is found automatically — the gaze cluster closest to straight-ahead — and every frame within the tolerance counts as eye contact. Short blinks are ignored; long lowered-eye stretches (reading notes) count as looking away.
+### Setting it up
 
-If it looks off, pause on a frame where you're looking into the lens and press `C`. Tolerance, smoothing and minimum durations are all in **Settings**, along with a switch back to the older landmark-only method for comparison.
-
-## Transcription
-
-Transcription uses [faster-whisper](https://github.com/SYSTRAN/faster-whisper) locally, with `large-v3-turbo` by default. If that model isn't downloaded yet, the best cached model is used instead (the header shows a warning), and transcripts are redone automatically once the better model is available.
-
-To choose a different model:
+You need an AWS account, [Terraform](https://www.terraform.io) 1.5+, and the AWS CLI signed in.
 
 ```bash
-AMILOOKING_WHISPER_MODEL=medium.en ./run.sh
+cd infra
+terraform init
+terraform apply                    # about 5 minutes; CloudFront takes the longest
+./deploy.sh                        # builds the app on the server; about 10 minutes the first time
+./add-user.sh you@example.com      # sends an invite with the link and a temporary password
 ```
 
-## Premiere panel
+Run `./deploy.sh` again after changing the code. It wakes the server if needed. `terraform output url` prints the address.
 
-`premiere-panel/` is a UXP panel for Premiere Pro 25.6 or later that builds your picks straight into a sequence, so there's no XML to import. Install it with `premiere-panel/install.sh`, restart Premiere, and open **Window › UXP Plugins › amilooking**. In amilooking, open **Export** and click **Send to Premiere**. Then click **Build** in the panel. It imports any media the project doesn't have yet, then either creates a new sequence that matches the footage or overwrites the active sequence from the playhead. It adds line and look-away markers too. The panel finds amilooking on ports 8777–8796.
+Settings live in `infra/variables.tf`:
 
-## Aspera on Cloud
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `region`, `availability_zone` | `us-east-1`, `us-east-1a` | Where to run |
+| `instance_type` | `g4dn.2xlarge` | GPU instance size |
+| `disk_gb` | `100` | Disk for the system, the app and everyone's reviews |
+| `idle_minutes` | `30` | Stop after this long with no activity |
+| `max_uptime_hours` | `12` | Hard cap per wake |
+| `upload_retention_days` | `14` | How long S3 keeps the uploaded copies |
 
-Click **Aspera…** in the app to connect to your Aspera on Cloud organisation and download clips straight into a project folder. Many organisations block the default CLI client; if you see an "invalid issuer" error, ask your Aspera admin to create an API client (with JWT enabled for your user) and enter its client ID and secret in the setup panel. The secret is stored in a private config file (`0600`) and never passed on the command line.
+Keep `terraform.tfstate` private (it's git-ignored): it contains the app's secrets. To shut everything down for good, run `terraform destroy`.
 
-## Where things are stored
+A few differences from the Mac version:
 
-- **Project data** lives in a hidden `.amilooking/` folder inside the project folder: previews, transcripts, gaze data, your picks and settings.
-- **Exports** are saved to `.amilooking/exports/` as well as downloaded through the browser.
-- **Models** are kept in `models/` (face and gaze) and `~/.cache/huggingface/hub` (Whisper). The gaze model is downloaded from GitHub Releases and verified against a pinned SHA-256 before use.
+- **Aspera is off on the team server.** Its credentials are per machine, not per person. Download from Aspera first, then upload.
+- **Clips are uploaded.** The server can't see your drives, so the XML export and the panel relink to your local copies by file name.
 
-Delete `.amilooking/` to start a project from scratch.
+## Troubleshooting
 
-## Project layout
+| What you see | What to do |
+| --- | --- |
+| "The server is asleep" or a waking page | Wait about two minutes after signing in. The page reloads by itself. |
+| "You've been signed out" | Click **Sign in**. Sessions last 30 days. |
+| A clip says **failed** | Click the header pill to see why. Usually the file is damaged, still copying, or uses an unusual codec. Re-export it as H.264 or ProRes and add it again. |
+| "Draft transcripts" warning | The full speech model wasn't available, so a smaller one was used. Transcripts are redone automatically once it is. |
+| No takes for a line | The line may have been said quite differently. Edit the script to match, or find it in the **Clips** view. |
+| Eye contact looks wrong | Pause on a frame where you're on the lens and press `C` in the Clips view. |
+| Panel says "Token not accepted" | Make a new token in **Account** and paste it into the panel's Settings. |
+| Panel says files are missing | Click **Choose media folder…** and point it at the folder with your copies of the clips. |
+| Premiere XML can't find media | Use **Link Media** in Premiere and point it at your clips. |
+
+## How it works
+
+**Eye contact**
+
+1. **MediaPipe Face Landmarker** finds the face and detects blinks.
+2. **MobileGaze ResNet-34** ([yakhyo/gaze-estimation](https://github.com/yakhyo/gaze-estimation)) estimates gaze direction from a high-resolution face crop, 10 times a second.
+3. The camera direction is found automatically: it's the gaze cluster closest to straight ahead. Every frame within the tolerance counts as eye contact. Short blinks are ignored, but long lowered-eye stretches (reading notes) count as looking away.
+
+**Transcription**
+
+Transcription uses [faster-whisper](https://github.com/SYSTRAN/faster-whisper) with `large-v3-turbo`, on the CPU on a Mac and on the GPU on the team server. To choose another model, run `AMILOOKING_WHISPER_MODEL=medium.en ./run.sh`.
+
+**Where things are stored**
+
+- Each review keeps its previews, transcripts, gaze data, picks and settings in a hidden `.amilooking/` folder next to the clips. Delete that folder to start over.
+- Exports also go to `.amilooking/exports/`.
+- Models live in `models/` and `~/.cache/huggingface/hub`. The gaze model is checked against a pinned SHA-256 before it's used.
 
 | File | Purpose |
 | --- | --- |
-| `server.py` | FastAPI app, project state, background workers |
+| `server.py` | FastAPI app, review state, background workers, sign-in for the hosted mode |
 | `media.py` | ffmpeg probing, preview proxies, frame decoding, waveforms |
-| `gaze.py` | Face tracking and per-frame gaze |
-| `gazenet.py` | Gaze-estimation model (ONNX) download, verification and inference |
+| `gaze.py`, `gazenet.py` | Face tracking and the gaze model |
 | `transcribe.py` | faster-whisper transcription |
 | `align.py` | Script parsing and take-to-script alignment |
+| `scriptfile.py` | Reads Word, RTF, OpenDocument and HTML scripts |
 | `premiere.py` | Premiere XML export |
-| `aspera.py` | Aspera on Cloud integration via `ascli` |
-| `static/` | Web UI |
+| `aspera.py` | Aspera on Cloud integration (Mac only) |
+| `cloud_auth.py`, `cloud_storage.py` | Hosted mode: Cognito sign-in and S3 uploads |
+| `static/` | Web app |
 | `premiere-panel/` | Premiere Pro UXP panel |
+| `Dockerfile`, `infra/` | Team server: container and Terraform |
 
 ## Licences and credits
 
-- [MediaPipe](https://github.com/google-ai-edge/mediapipe) — Apache 2.0
-- [faster-whisper](https://github.com/SYSTRAN/faster-whisper) — MIT; Whisper models by OpenAI, MIT
-- [yakhyo/gaze-estimation](https://github.com/yakhyo/gaze-estimation) — MIT. Note that its weights were trained on the [Gaze360](http://gaze360.csail.mit.edu) dataset, which has research-oriented terms; check these before commercial use.
+amilooking is MIT licensed (see [LICENSE](LICENSE)). It builds on:
+
+- [MediaPipe](https://github.com/google-ai-edge/mediapipe), Apache 2.0.
+- [faster-whisper](https://github.com/SYSTRAN/faster-whisper), MIT. The Whisper models are by OpenAI, MIT.
+- [yakhyo/gaze-estimation](https://github.com/yakhyo/gaze-estimation), MIT. Its weights were trained on the [Gaze360](http://gaze360.csail.mit.edu) dataset, which has research-oriented terms; check these before commercial use.

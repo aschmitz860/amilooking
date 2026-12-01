@@ -1,0 +1,10 @@
+faster-whisper
+mediapipe
+fastapi
+uvicorn[standard]
+rapidfuzz
+numpy
+# The Dockerfile uses CUDA 12; newer onnxruntime-gpu builds need CUDA 13.
+onnxruntime-gpu>=1.20,<1.23
+pillow
+boto3

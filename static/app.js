@@ -6,28 +6,52 @@ const median = (a) => { if (!a.length) return 0; const b = Float64Array.from(a).
 const fmt = (t) => { if (t == null || isNaN(t)) return '–'; const m = Math.floor(t / 60); const s = t - m * 60; return `${m}:${s.toFixed(1).padStart(4, '0')}`; };
 const pct = (x) => (x == null ? '–' : `${Math.round(x * 100)}%`);
 
+// Hosted mode: 401 means the session expired; a gateway error means the server went to sleep.
+async function apiError(r) {
+  let d = r.statusText;
+  try { d = (await r.json()).detail || d; } catch {}
+  if (r.status === 401) connection('signedout');
+  else if ([502, 503, 504].includes(r.status)) connection('asleep');
+  const e = new Error(d);
+  e.status = r.status;
+  return e;
+}
 const api = {
-  async get(url) { const r = await fetch(url); if (!r.ok) throw new Error((await r.json()).detail || r.statusText); return r.json(); },
+  async get(url) { const r = await fetch(url); if (!r.ok) throw await apiError(r); return r.json(); },
   async post(url, body) {
     const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
-    if (!r.ok) { let d = r.statusText; try { d = (await r.json()).detail || d; } catch {} throw new Error(d); }
+    if (!r.ok) throw await apiError(r);
     return r;
   },
 };
+
+let connState = 'ok';
+function connection(st) {
+  if (st === connState) return;
+  connState = st;
+  const el = $('#conn-banner');
+  const msgs = {
+    lost: 'Lost connection to amilooking. Your picks are saved. Reconnecting…',
+    signedout: 'You were signed out. <button onclick="location.href=\'/auth/login?next=/\'">Sign in again</button>',
+    asleep: 'The server went to sleep after a while unused. <button onclick="location.reload()">Wake it up</button>',
+  };
+  el.innerHTML = msgs[st] || '';
+  el.classList.toggle('hidden', st === 'ok');
+}
 
 const DEFAULTS = {
   split: 'sentence',
   thresh: 9, yScale: 1.6, yScaleModel: 1, smooth: 0.3, gapFill: 0.3, minLook: 0.5,
   preRoll: 0.15, postRoll: 0.3, minChunk: 1.5, partialBelow: 0.6,
   wEye: 50, wScript: 35, wFluency: 10, wRecency: 5,
-  autoplay: true, showPartial: false, audioFps: 29.97, gazeSource: 'model',
+  autoplay: true, showPartial: false, audioFps: 29.97, gazeSource: 'model', advance: true, mediaRoot: '',
 };
 
 const S = {
   state: null, A: null, settings: { ...DEFAULTS },
   view: 'script', line: null, seg: null, clip: null, chunk: null,
-  looking: {}, dist: {}, auto: {}, segById: {}, byLine: {}, clipOrder: {},
-  rejects: new Set(), range: null, loadedClip: null, doneSig: '',
+  looking: {}, dist: {}, auto: {}, segById: {}, byLine: {}, clipOrder: {}, order: {},
+  rejects: new Set(), range: null, loadedClip: null, doneSig: '', undo: [], uploading: {},
 };
 
 const video = $('#video');
@@ -186,13 +210,34 @@ function computeAll() {
       const wEye = isAudio(seg.clip) ? 0 : st.wEye;
       const wsum = wEye + st.wScript + st.wFluency + st.wRecency || 1;
       let score = (wEye * eye + st.wScript * script + st.wFluency * fluency + st.wRecency * recency) / wsum;
-      score *= Math.min(1, seg.coverage / 0.9);
+      const coverage = Math.min(1, seg.coverage / 0.9);
+      score *= coverage;
       seg.score = Math.round(score * 100);
+      seg.parts = { eye: seg.eye, eyePending: seg.eye == null && !isAudio(seg.clip), script, fluency, recency, coverage,
+        w: { eye: wEye / wsum, script: st.wScript / wsum, fluency: st.wFluency / wsum, recency: st.wRecency / wsum } };
     });
-    const ranked = [...segs].sort((a, b) => (S.rejects.has(a.id) - S.rejects.has(b.id)) || (b.score - a.score));
-    ranked.forEach((s, i) => (s.rank = i + 1));
+    let ranked = [...segs].sort((a, b) => (S.rejects.has(a.id) - S.rejects.has(b.id)) || (b.score - a.score));
+    // While someone is working on a line, keep its takes where they are, so keys 1-9 and the cards don't move
+    // under them after a reject or a re-score. The order refreshes when they change lines.
+    const frozen = S.order[line];
+    if (frozen && +line === S.line) {
+      const pos = new Map(frozen.map((id, i) => [id, i]));
+      ranked = [...segs].sort((a, b) => (pos.get(a.id) ?? 1e9) - (pos.get(b.id) ?? 1e9) || (b.score - a.score));
+    }
+    [...segs].sort((a, b) => (S.rejects.has(a.id) - S.rejects.has(b.id)) || (b.score - a.score)).forEach((s, i) => (s.rank = i + 1));
     S.byLine[line] = ranked;
   }
+}
+
+function scoreTip(s) {
+  const p = s.parts;
+  if (!p) return '';
+  const row = (label, v, w) => `${label}: ${v == null ? 'pending' : pct(v)} × ${Math.round(w * 100)}%`;
+  const rows = [];
+  if (p.w.eye) rows.push(p.eyePending ? `Eye contact: still being analysed (counted as 50%) × ${Math.round(p.w.eye * 100)}%` : row('Eye contact', p.eye, p.w.eye));
+  rows.push(row('Script accuracy', p.script, p.w.script), row('No fillers / extra words', p.fluency, p.w.fluency), row('Later take', p.recency, p.w.recency));
+  if (p.coverage < 1) rows.push(`× ${pct(p.coverage)} because it only covers part of the line`);
+  return `Score ${s.score}/100\n${rows.join('\n')}\nChange the weights in Settings.`;
 }
 
 function lineSegs(lineIdx) {
@@ -203,8 +248,8 @@ const spokenLines = () => (S.A?.lines || []).filter((l) => !l.header && l.n > 0)
 const lineByIdx = (i) => S.A?.lines[i];
 const pickedId = (lineIdx) => S.state.picks?.[lineByIdx(lineIdx)?.key];
 const scoreClass = (x) => (x >= 75 ? 'good' : x >= 50 ? 'mid' : 'bad');
-const clipName = (id) => S.state.clips.find((c) => c.id === id)?.name || id;
-const clipInfo = (id) => S.state.clips.find((c) => c.id === id);
+const clipName = (id) => (S.state?.clips || []).find((c) => c.id === id)?.name || id;
+const clipInfo = (id) => (S.state?.clips || []).find((c) => c.id === id);
 const isAudio = (id) => clipInfo(id)?.has_video === false;
 const fmtSize = (b) => (b == null ? '' : b > 1e9 ? `${(b / 1e9).toFixed(1)} GB` : b > 1e6 ? `${(b / 1e6).toFixed(1)} MB` : `${Math.round(b / 1e3)} KB`);
 
@@ -260,8 +305,15 @@ async function poll() {
     } else if (S.view === 'clips') {
       renderLeft();
     }
-  } catch (e) { console.warn(e); }
+    pollFails = 0;
+    if (connState === 'lost') connection('ok');
+  } catch (e) {
+    console.warn(e);
+    if (e.status === 401 || [502, 503, 504].includes(e.status)) return;
+    if (++pollFails >= 2) connection('lost');
+  }
 }
+let pollFails = 0;
 
 let saveTimer = null;
 const pendingSave = new Set();
@@ -277,7 +329,7 @@ function flushSave() {
   pendingSave.clear();
   return api.post('/api/state', saveBody(keys)).catch((e) => {
     keys.forEach((k) => pendingSave.add(k));
-    toast(`Save failed: ${e.message} — will retry`, 5000);
+    toast(`Couldn't save your last change (${e.message}). Retrying…`, { kind: 'error', ms: 5000 });
     saveTimer = setTimeout(flushSave, 3000);
   });
 }
@@ -362,7 +414,8 @@ function playSeg(seg, autoplay) {
 }
 
 function togglePlay() {
-  if (T.dir) { stopShuttle(); video.play().catch(() => {}); return; }
+  if (T.dir > 0) { pauseAll(); return; }
+  if (T.dir < 0) { stopShuttle(); video.play().catch(() => {}); return; }
   if (video.paused) {
     if (S.range && !S.range.free && video.currentTime >= S.range.end - 0.05) video.currentTime = S.range.start;
     video.play().catch(() => {});
@@ -378,7 +431,7 @@ function shuttle(dir) {
   if (!S.loadedClip) return;
   if (S.range) S.range.free = true;
   if (T.dir === dir) T.speed = Math.min(16, T.speed * 2);
-  else { T.dir = dir; T.speed = 2; }
+  else { T.dir = dir; T.speed = 1; }
   clearInterval(T.timer);
   T.timer = null;
   if (dir > 0) {
@@ -409,18 +462,37 @@ function pauseAll() {
   video.pause();
 }
 
+function stepFrame(d) {
+  if (!S.loadedClip) return;
+  pauseAll();
+  if (S.range) S.range.free = true;
+  const fps = clipInfo(S.loadedClip)?.fps || S.settings.audioFps;
+  video.currentTime = Math.max(0, (video.currentTime || 0) + d / fps);
+}
+
 function updateTransport() {
   const el = $('#transport');
   el.classList.toggle('off', !S.loadedClip);
-  const playing = !video.paused && T.dir === 0;
-  $('#tp-play').textContent = playing ? '❚❚' : '▶';
+  const playing = !video.paused && !(T.dir < 0);
+  const pb = $('#tp-play');
+  if (pb.dataset.playing !== String(playing)) {
+    pb.dataset.playing = String(playing);
+    pb.innerHTML = `<span aria-hidden="true">${playing ? '❚❚' : '▶'}</span>`;
+    pb.setAttribute('aria-label', playing ? 'Pause (Space or K)' : 'Play (Space)');
+  }
   $('#tp-rev').classList.toggle('on', T.dir < 0);
+  $('#tp-rev').setAttribute('aria-pressed', String(T.dir < 0));
   $('#tp-ff').classList.toggle('on', T.dir > 0);
-  $('#tp-speed').textContent = T.dir ? `${T.dir < 0 ? '−' : ''}${T.speed}×` : '';
+  $('#tp-ff').setAttribute('aria-pressed', String(T.dir > 0));
+  $('#tp-speed').textContent = T.dir && T.speed !== 1 ? `${T.dir < 0 ? '−' : ''}${T.speed}×` : T.dir < 0 ? '−1×' : '';
   const dur = clipInfo(S.loadedClip)?.duration || video.duration || 0;
-  $('#tp-time').textContent = S.loadedClip ? `${fmt(video.currentTime || 0)} / ${fmt(dur)}` : '–';
+  const t = video.currentTime || 0;
+  $('#tp-time').textContent = S.loadedClip ? `${fmt(t)} / ${fmt(dur)}` : '–';
+  $('#tp-tc').textContent = S.loadedClip ? sourceTC(S.loadedClip, t) : '';
   const sc = $('#tp-scrub');
-  if (!T.scrubbing && isFinite(video.duration)) { sc.max = video.duration; sc.value = video.currentTime || 0; }
+  if (!T.scrubbing && isFinite(video.duration)) { sc.max = video.duration; sc.value = t; }
+  const vt = fmt(t);
+  if (sc.getAttribute('aria-valuetext') !== vt) sc.setAttribute('aria-valuetext', vt);
 }
 
 function tick() {
@@ -444,10 +516,14 @@ function updateBadge() {
   const v = lookAt(id, video.currentTime);
   const g = S.A.clips[id].gaze;
   const d = S.dist[id][Math.floor(video.currentTime * g.fps)];
+  const key = `${v}|${isNaN(d) ? '' : Math.round(d)}`;
+  if (b.dataset.key === key && !b.classList.contains('hidden')) return;
+  b.dataset.key = key;
   b.classList.remove('hidden', 'look', 'away', 'noface');
-  if (v === 1) { b.classList.add('look'); b.innerHTML = `EYE CONTACT <small>${isNaN(d) ? '' : d.toFixed(0) + '°'}</small>`; }
-  else if (v === 0) { b.classList.add('away'); b.innerHTML = `LOOKING AWAY <small>${isNaN(d) ? '' : d.toFixed(0) + '°'}</small>`; }
-  else { b.classList.add('noface'); b.textContent = 'NO FACE'; }
+  const off = isNaN(d) ? '' : `${d.toFixed(0)}° from the lens (counts as eye contact within ${S.settings.thresh}°)`;
+  if (v === 1) { b.classList.add('look'); b.textContent = 'EYE CONTACT'; b.title = off; }
+  else if (v === 0) { b.classList.add('away'); b.textContent = 'LOOKING AWAY'; b.title = off; }
+  else { b.classList.add('noface'); b.textContent = 'NO FACE'; b.title = 'No face found in this frame, or the eyes are closed'; }
 }
 
 /* ---------------- timeline ---------------- */
@@ -569,10 +645,25 @@ function drawGazeStrip(ctx, id, a, b, y, x0, W, h) {
   const sub = look.subarray(i0, i1);
   for (const r of runs(sub)) {
     const t0 = (i0 + r.a) / g.fps, t1 = (i0 + r.b) / g.fps;
-    ctx.fillStyle = r.v === 1 ? '#3ddc84' : r.v === 0 ? '#ff5c5c' : '#4a4f58';
+    ctx.fillStyle = r.v === 1 ? '#3ddc84' : r.v === 0 ? '#ff5c5c' : '#6b717c';
     const xa = x0 + ((t0 - a) / (b - a)) * W, xb = x0 + ((t1 - a) / (b - a)) * W;
     ctx.fillRect(xa, y, Math.max(1, xb - xa), h);
+    if (r.v === 0) { ctx.fillStyle = hatch(ctx); ctx.fillRect(xa, y, Math.max(1, xb - xa), h); }
   }
+}
+
+// Diagonal stripes on "looking away", so it reads without relying on red vs green.
+function hatch(ctx) {
+  if (!hatch.p) {
+    const c = document.createElement('canvas');
+    c.width = c.height = 6;
+    const x = c.getContext('2d');
+    x.strokeStyle = 'rgba(0,0,0,0.45)';
+    x.lineWidth = 1.5;
+    x.beginPath(); x.moveTo(0, 6); x.lineTo(6, 0); x.stroke();
+    hatch.p = c;
+  }
+  return ctx.createPattern(hatch.p, 'repeat');
 }
 
 function drawWave(ctx, id, a, b, x0, y, W, h, color) {
@@ -646,7 +737,10 @@ canvas.addEventListener('click', (e) => {
 /* ---------------- rendering ---------------- */
 
 function render() {
-  document.querySelectorAll('.tabs button').forEach((b) => b.classList.toggle('active', b.dataset.view === S.view));
+  document.querySelectorAll('.tabs button').forEach((b) => {
+    b.classList.toggle('active', b.dataset.view === S.view);
+    b.setAttribute('aria-selected', b.dataset.view === S.view);
+  });
   renderHeader();
   renderLeft();
   renderRight();
@@ -654,37 +748,77 @@ function render() {
   renderKeys();
 }
 
+const isBusy = (c) => c.media.status !== 'done' || c.asr.status !== 'done' || ['queued', 'running'].includes(c.regaze?.status);
+const isFailed = (c) => c.media.status === 'error' || c.asr.status === 'error';
+
 function renderHeader() {
   const st = S.state;
-  $('#folder').textContent = st?.folder || '';
-  $('#folder').title = st?.folder || '';
+  const name = st?.name || (st?.folder || '').split('/').filter(Boolean).pop() || '';
+  $('#folder').textContent = name;
+  $('#folder').title = st?.cloud ? name : st?.folder || '';
+  $('#btn-aspera').classList.toggle('hidden', !!st?.cloud);
+  $('#btn-account').classList.toggle('hidden', !st?.cloud);
+  if (st?.cloud) $('#btn-account').textContent = st.user || 'Account';
+  $('#btn-export').disabled = !S.A?.segments?.length;
   const dl = (st?.aspera_jobs || []).flatMap((j) => j.files).filter((f) => f.status === 'running' || f.status === 'queued');
   const dlText = dl.length ? `Aspera: downloading ${dl.length} file${dl.length > 1 ? 's' : ''}${dl[0].status === 'running' ? ` (${dl[0].name} ${pct(dl[0].progress)})` : ''} · ` : '';
-  if (!st?.folder) { $('#progress').textContent = dlText; return; }
+  const ups = Object.values(S.uploading).filter((u) => !u.done);
+  const upText = ups.length ? `Uploading ${ups.length} file${ups.length > 1 ? 's' : ''} ${pct(ups.reduce((a, u) => a + u.sent, 0) / (ups.reduce((a, u) => a + u.size, 0) || 1))} · ` : '';
+  const pill = $('#progress');
+  if (!st?.folder) { pill.innerHTML = esc(dlText + upText); pill.className = 'progress'; return; }
   const clips = st.clips || [];
-  const errs = clips.filter((c) => c.media.status === 'error' || c.asr.status === 'error');
-  const busy = clips.filter((c) => c.media.status !== 'done' || c.asr.status !== 'done').filter((c) => !errs.includes(c));
-  const parts = [];
-  if (!clips.length) parts.push('No video files found in this folder');
-  else if (!busy.length) parts.push(`${clips.length} clip${clips.length > 1 ? 's' : ''} ready`);
+  const errs = clips.filter(isFailed);
+  const busy = clips.filter((c) => isBusy(c) && !errs.includes(c));
+  let text, cls = 'progress';
+  if (!clips.length) text = st.cloud ? 'No clips yet: add some in New review' : 'No video or audio files found here';
+  else if (!busy.length) { text = `✓ ${clips.length} clip${clips.length > 1 ? 's' : ''} ready`; cls += ' ready'; }
   else {
-    parts.push(`Processing ${clips.length - busy.length}/${clips.length}`);
-    const tr = clips.find((c) => c.asr.status === 'running');
-    if (tr) parts.push(`transcribing ${tr.name} ${pct(tr.asr.progress)}`);
-    const md = clips.find((c) => c.media.status === 'running');
-    if (md) parts.push(`tracking gaze ${md.name} ${pct(md.media.progress)}`);
+    const tr = clips.find((c) => c.asr.status === 'running'), md = clips.find((c) => c.media.status === 'running');
+    text = `Processing ${clips.length - busy.length} of ${clips.length}`
+      + (tr ? ` · transcript ${pct(tr.asr.progress)}` : md ? ` · preview & eye tracking ${pct(md.media.progress)}` : '');
+    cls += ' busy';
   }
-  const rg = clips.filter((c) => c.regaze && (c.regaze.status === 'queued' || c.regaze.status === 'running'));
-  if (rg.length) {
-    const r = rg.find((c) => c.regaze.status === 'running');
-    parts.push(`upgrading eye-contact analysis: ${rg.length} clip${rg.length > 1 ? 's' : ''} left${r ? ` (${r.name} ${pct(r.regaze.progress)})` : ''}`);
-  }
-  let html = esc(dlText + parts.join(' · '));
   const weak = [...new Set(clips.map((c) => c.model).filter((m) => m && m !== st.whisper_model))];
-  if (weak.length) html += ` · <span class="warn-model" title="${esc(`Some transcripts were made with ${weak.join(', ')} because ${st.whisper_model} isn't downloaded. `
-    + `Once it's downloaded, restart the tool and they're redone automatically. To download it, run:\n.venv/bin/python -c "from faster_whisper import WhisperModel; WhisperModel('${st.whisper_model}')"`)}">⚠ fallback model ${esc(weak.join(', '))}</span>`;
-  if (errs.length) html += ` · <span class="err" title="${esc(errs.map((c) => `${c.name}: ${c.media.error || c.asr.error}`).join('\n'))}">${errs.length} failed</span>`;
-  $('#progress').innerHTML = html;
+  let html = `<button class="pill" onclick="openStatus()" title="Show progress for each clip">${esc(dlText + upText + text)}</button>`;
+  if (weak.length) html += `<button class="pill warn-model" onclick="openStatus()">⚠ draft transcripts</button>`;
+  if (errs.length) html += `<button class="pill err" onclick="openStatus()">${errs.length} failed: see why</button>`;
+  pill.className = cls;
+  if (pill.innerHTML !== html) pill.innerHTML = html;
+  const ann = errs.length ? `${errs.length} clip${errs.length > 1 ? 's' : ''} failed` : !busy.length && clips.length ? 'All clips ready' : '';
+  if (ann !== S.lastAnnounce) { S.lastAnnounce = ann; $('#announce').textContent = ann; }
+}
+
+function stageLabel(s, running) {
+  if (s.status === 'done') return '<span class="stat done">✓ done</span>';
+  if (s.status === 'error') return '<span class="stat error">✕ failed</span>';
+  if (s.status === 'running') return `<span class="stat">${running} <span class="pb"><i style="width:${Math.round((s.progress || 0) * 100)}%"></i></span> ${pct(s.progress)}</span>`;
+  return '<span class="stat">waiting</span>';
+}
+
+function friendlyError(msg) {
+  const m = String(msg || '');
+  if (/no audio or video stream|Invalid data|moov atom/i.test(m)) return "Couldn't read this file. It may be damaged, still copying, or in a format ffmpeg can't open.";
+  if (/huggingface|unreachable|ConnectionError/i.test(m)) return "Couldn't download the speech-to-text model. Check the internet connection, then restart amilooking.";
+  if (/ffmpeg/i.test(m)) return 'Converting this file failed. It may be damaged or use an unusual codec.';
+  return 'Processing failed.';
+}
+
+function openStatus() {
+  const st = S.state, clips = st?.clips || [];
+  const weak = [...new Set(clips.map((c) => c.model).filter((m) => m && m !== st.whisper_model))];
+  modal(`<h3 id="modal-title">Processing</h3>
+    <div class="hint">Each clip gets a playable preview with eye tracking, then a transcript. You can start reviewing as soon as a clip's transcript is done;
+      scores may still shift a little until everything has finished.</div>
+    ${weak.length ? `<div class="notice">Some transcripts are drafts made with the smaller <b>${esc(weak.join(', '))}</b> model, because <b>${esc(st.whisper_model)}</b> wasn't available.
+      They're redone automatically once it is.${st.cloud ? '' : ` To download it, run <code>.venv/bin/python -c "from faster_whisper import WhisperModel; WhisperModel('${esc(st.whisper_model)}')"</code> and restart.`}</div>` : ''}
+    <table class="status-table"><tr><th>Clip</th><th>Preview & eye tracking</th><th>Transcript</th></tr>
+    ${clips.map((c) => `<tr><td class="nm" title="${esc(c.name)}">${esc(c.name)}</td>
+      <td>${stageLabel(c.regaze?.status === 'running' ? { ...c.regaze, status: 'running' } : c.media, c.regaze?.status === 'running' ? 're-checking' : '')}</td>
+      <td>${S.state.started === false ? '<span class="stat">starts when you open the review</span>' : stageLabel(c.asr, '')}</td></tr>
+      ${isFailed(c) ? `<tr class="errrow"><td colspan="3"><b>${esc(friendlyError(c.media.error || c.asr.error))}</b>
+        <details><summary>Technical details</summary><pre class="code">${esc(c.media.error || c.asr.error || '')}</pre></details></td></tr>` : ''}`).join('')}
+    </table>
+    <div class="foot"><span class="grow"></span><button class="primary" onclick="closeModal()">Close</button></div>`);
 }
 
 function renderLeft() {
@@ -703,13 +837,21 @@ function renderLeft() {
   else renderClips(head, el);
 }
 
+const transcribing = () => (S.state?.clips || []).some((c) => c.asr.status !== 'done' && c.asr.status !== 'error');
+
 function renderLines(head, el) {
-  head.innerHTML = `<span class="grow">Script</span><button class="small" onclick="editScript()">Edit script</button>`;
+  const ls = spokenLines();
+  const nPicked = ls.filter((l) => pickedId(l.idx) && S.segById[pickedId(l.idx)]).length;
+  head.innerHTML = `<span class="grow">Script${ls.length ? ` <span class="sub">· ${nPicked} of ${ls.length} picked</span>` : ''}</span>
+    ${ls.length && nPicked < ls.length ? '<button class="small" onclick="nextUnpicked()" title="Jump to the next line without a pick (N)">Next unpicked <kbd>N</kbd></button>' : ''}
+    <button class="small" onclick="editScript()">Edit script</button>
+    ${ls.length ? `<div class="pick-progress" aria-hidden="true"><i style="width:${(nPicked / ls.length) * 100}%"></i></div>` : ''}`;
   const lines = S.A?.lines || [];
   if (!lines.length) {
-    el.innerHTML = `<div class="empty-note">Paste your script so takes can be matched to lines.<br><button onclick="editScript()">Add script</button></div>`;
+    el.innerHTML = `<div class="empty-note">Add your script so each take can be matched to the line it covers.<br><button onclick="editScript()">Add script</button></div>`;
     return;
   }
+  const waiting = transcribing();
   let n = 0;
   el.innerHTML = lines.map((l) => {
     if (l.header) return `<div class="line-header">${esc(l.text)}</div>`;
@@ -719,15 +861,29 @@ function renderLines(head, el) {
     const pid = pickedId(l.idx);
     const picked = pid && S.segById[pid];
     const best = segs.find((s) => !S.rejects.has(s.id));
-    let chip = '';
-    if (picked) chip = `<span class="chip picked">★ ${picked.score}</span>`;
-    else if (best) chip = `<span class="chip ${scoreClass(best.score)}">${best.score}</span>`;
-    return `<div class="line ${l.idx === S.line ? 'sel' : ''} ${segs.length ? '' : 'none'}" data-line="${l.idx}">
-      <div class="ln">${n}</div><div class="lt">${esc(l.text)}</div>
-      <div class="lm">${chip}<span>${segs.length || 'no'} take${segs.length === 1 ? '' : 's'}</span></div></div>`;
+    let chip = '', mark = '<span class="mk todo" title="Not picked yet">○</span>';
+    if (picked) { chip = `<span class="chip picked" title="Your pick scores ${picked.score}">★ ${picked.score}</span>`; mark = '<span class="mk done" title="Picked">★</span>'; }
+    else if (best) chip = `<span class="chip ${scoreClass(best.score)}" title="Best take scores ${best.score} of 100">${best.score}</span>`;
+    if (!segs.length) mark = '<span class="mk none" title="No takes">–</span>';
+    const count = segs.length ? `${segs.length} take${segs.length === 1 ? '' : 's'}` : waiting ? '<span class="waiting">waiting…</span>' : 'no takes found';
+    return `<div class="line ${l.idx === S.line ? 'sel' : ''} ${segs.length ? '' : 'none'} ${picked ? 'is-picked' : ''}" data-line="${l.idx}"
+      role="option" aria-selected="${l.idx === S.line}" tabindex="${l.idx === S.line ? 0 : -1}">
+      <div class="ln">${mark}${n}</div><div class="lt">${esc(l.text)}</div>
+      <div class="lm">${chip}<span>${count}</span></div></div>`;
   }).join('');
+  el.setAttribute('role', 'listbox');
+  el.setAttribute('aria-label', 'Script lines');
   el.querySelectorAll('.line').forEach((d) => d.addEventListener('click', () => selectLine(+d.dataset.line)));
   el.querySelector('.line.sel')?.scrollIntoView({ block: 'nearest' });
+}
+
+function nextUnpicked() {
+  const ls = spokenLines();
+  const i = ls.findIndex((l) => l.idx === S.line);
+  const order = [...ls.slice(i + 1), ...ls.slice(0, i + 1)];
+  const next = order.find((l) => !pickedId(l.idx) && lineSegs(l.idx).length);
+  if (next) selectLine(next.idx);
+  else toast(ls.every((l) => pickedId(l.idx) || !lineSegs(l.idx).length) ? 'Every line with takes has a pick. Ready to export.' : 'No other unpicked lines');
 }
 
 function statHtml(label, s) {
@@ -737,14 +893,14 @@ function statHtml(label, s) {
 }
 
 function renderClips(head, el) {
-  head.innerHTML = `<span class="grow">Clips</span><span style="font-weight:400;color:var(--dim);font-size:12px">${S.state.clips.length}</span>`;
+  head.innerHTML = `<span class="grow">Clips <span class="sub" title="Browse each file on its own, and find stretches of eye contact even without a script">· ${S.state.clips.length} files</span></span>`;
   el.innerHTML = S.state.clips.map((c) => {
     const eye = S.looking[c.id] && c.duration ? eyeFraction(c.id, 0, c.duration) : null;
     const takes = (S.A?.segments || []).filter((s) => s.clip === c.id && !s.partial).length;
     return `<div class="clip ${c.id === S.clip ? 'sel' : ''}" data-clip="${c.id}">
       <div class="cn" title="${esc(c.name)}">${esc(c.name)}</div>
       <div class="cm"><span>${fmt(c.duration)}</span>${c.has_video === false ? '<span>audio</span>' : ''}${c.remote ? '<span title="Downloaded from Aspera">Aspera</span>' : ''}${eye != null ? `<span>eye ${pct(eye)}</span>` : ''}${takes ? `<span>${takes} takes</span>` : ''}</div>
-      <div class="cm">${statHtml('video', c.media)}${statHtml('transcript', c.asr)}</div></div>`;
+      <div class="cm">${statHtml('preview', c.media)}${statHtml('transcript', c.asr)}</div></div>`;
   }).join('') || '<div class="empty-note">No clips</div>';
   el.querySelectorAll('.clip').forEach((d) => d.addEventListener('click', () => selectClip(d.dataset.clip)));
 }
@@ -760,38 +916,50 @@ function renderTakes(head, el) {
   const l = lineByIdx(S.line);
   const all = S.byLine[S.line] || [];
   const nPartial = all.filter((s) => s.partial).length;
-  head.innerHTML = `<span class="grow">Takes${l ? ` · line ${spokenLines().findIndex((x) => x.idx === l.idx) + 1}` : ''}</span>
-    ${nPartial ? `<label title="Show takes covering less than ${pct(S.settings.partialBelow)} of the line"><input type="checkbox" id="show-partial" ${S.settings.showPartial ? 'checked' : ''}> +${nPartial} partial</label>` : ''}`;
+  head.innerHTML = `<span class="grow">Takes${l ? ` · line ${spokenLines().findIndex((x) => x.idx === l.idx) + 1}` : ''}
+      <span class="sub" title="Ranked by score when you open the line. Hover a score to see how it's made.">best first</span></span>
+    ${nPartial ? `<label title="Takes that cover less than ${pct(S.settings.partialBelow)} of the line, such as false starts"><input type="checkbox" id="show-partial" ${S.settings.showPartial ? 'checked' : ''}> show ${nPartial} partial</label>` : ''}`;
   $('#show-partial')?.addEventListener('change', (e) => { S.settings.showPartial = e.target.checked; saveState(['settings']); render(); });
   if (!l) { el.innerHTML = ''; return; }
   const segs = lineSegs(S.line);
   if (!segs.length) {
-    const processing = S.state.clips.some((c) => c.asr.status !== 'done');
-    el.innerHTML = `<div class="empty-note">${processing ? 'No takes found yet — still transcribing.' : 'No takes of this line were found.'}</div>`;
+    el.innerHTML = `<div class="empty-note">${transcribing() ? 'No takes found yet. Clips are still being transcribed, so takes will appear here as each one finishes.'
+      : 'No takes of this line were found. If it was said differently, edit the script to match, or look for it in the Clips view.'}</div>`;
     return;
   }
   const pid = pickedId(S.line);
-  el.innerHTML = segs.map((s, i) => {
+  const provisional = (S.state.clips || []).some(isBusy);
+  const bar = (label, v, color, tip) => `<div class="bar" title="${esc(tip)}"><label>${label}</label><div class="track"><i style="width:${(v ?? 0) * 100}%;background:${color}"></i></div><span>${v == null ? '…' : pct(v)}</span></div>`;
+  el.innerHTML = (provisional ? '<div class="notice small">Scores are provisional: some clips are still being analysed.</div>' : '') + segs.map((s, i) => {
     const missing = s.items.filter((x) => x.k === 'miss').length;
     const meta = [`${(s.end - s.start).toFixed(1)}s`];
     if (s.fillers) meta.push(`<span class="warn">${s.fillers} filler${s.fillers > 1 ? 's' : ''}</span>`);
-    if (missing) meta.push(`<span class="warn">${missing} missing</span>`);
+    if (missing) meta.push(`<span class="warn">${missing} word${missing > 1 ? 's' : ''} missing</span>`);
     if (s.subs + s.ins) meta.push(`<span class="warn">${s.subs + s.ins} changed</span>`);
     if (s.partial) meta.push('<span class="warn">partial</span>');
-    const eyeColor = s.eye == null ? '#4a4f58' : s.eye >= 0.8 ? 'var(--look)' : s.eye >= 0.5 ? 'var(--warn)' : 'var(--away)';
-    return `<div class="take ${s.id === S.seg ? 'sel' : ''} ${s.id === pid ? 'picked' : ''} ${S.rejects.has(s.id) ? 'rejected' : ''}" data-seg="${s.id}">
-      <div class="take-top"><span class="tnum">${i < 9 ? `<kbd>${i + 1}</kbd> ` : ''}${s.partial ? 'Partial' : `Take ${s.attempt}`}</span>
-        <span class="tclip" title="${esc(clipName(s.clip))}">${esc(clipName(s.clip))} @ ${fmt(s.start)}</span>
-        <span class="score" style="color:var(--${scoreClass(s.score) === 'good' ? 'look' : scoreClass(s.score) === 'mid' ? 'warn' : 'away'})">${s.score}</span></div>
+    const rejected = S.rejects.has(s.id);
+    const eyeColor = s.eye == null ? 'var(--noface)' : s.eye >= 0.75 ? 'var(--look)' : s.eye >= 0.5 ? 'var(--warn)' : 'var(--away)';
+    const p = s.parts || {};
+    return `<div class="take ${s.id === S.seg ? 'sel' : ''} ${s.id === pid ? 'picked' : ''} ${rejected ? 'rejected' : ''}" data-seg="${s.id}"
+      role="option" aria-selected="${s.id === S.seg}" tabindex="-1">
+      <div class="take-top"><span class="tnum">${i < 9 ? `<kbd title="Press ${i + 1}">${i + 1}</kbd> ` : ''}${s.partial ? 'Partial take' : `Take ${s.attempt}`}
+          <span class="rank" title="Ranking by score">#${s.rank}</span>${rejected ? '<span class="tag rej">Rejected</span>' : ''}${s.id === pid ? '<span class="tag pk">Picked</span>' : ''}</span>
+        <span class="tclip" title="${esc(clipName(s.clip))} at ${sourceTC(s.clip, s.start)}">${esc(clipName(s.clip).split('/').pop())} · ${sourceTC(s.clip, s.start)}</span>
+        <span class="score ${scoreClass(s.score)}" title="${esc(scoreTip(s))}">${s.score}</span></div>
       <div class="bars">
-        ${isAudio(s.clip) ? '' : `<div class="bar"><label>Eye</label><div class="track"><i style="width:${(s.eye ?? 0) * 100}%;background:${eyeColor}"></i></div><span>${pct(s.eye)}</span></div>`}
-        <div class="bar"><label>Script</label><div class="track"><i style="width:${s.coverage * s.accuracy * 100}%;background:var(--accent)"></i></div><span>${pct(s.coverage * s.accuracy)}</span></div>
+        ${isAudio(s.clip) ? '' : bar('Eye', s.eye, eyeColor, p.eyePending ? 'Eye contact is still being analysed' : 'Share of the take spent looking into the lens')}
+        ${bar('Script', s.coverage * s.accuracy, 'var(--accent)', 'How closely the words match the script')}
+        ${bar('Fluency', p.fluency, '#9b8cff', 'Fewer fillers ("um", "so") and extra words is better')}
+        ${bar('Later', p.recency, '#6b717c', 'Later attempts are usually better; this gives them a small bonus')}
       </div>
-      <canvas data-mini="${s.id}"></canvas>
+      <canvas data-mini="${s.id}" role="img" aria-label="Eye contact over this take"></canvas>
       <div class="meta">${meta.join('<span>·</span>')}</div>
-      <div class="actions"><button class="${s.id === pid ? 'on' : ''}" data-act="pick">${s.id === pid ? '★ Picked' : '☆ Pick'} <kbd>↵</kbd></button>
-        <button data-act="reject">${S.rejects.has(s.id) ? 'Unreject' : 'Reject'} <kbd>X</kbd></button></div></div>`;
+      <div class="actions"><button class="${s.id === pid ? 'on' : ''}" data-act="pick" aria-pressed="${s.id === pid}"
+          title="${S.settings.advance ? 'Use this take in the export, then go to the next line (Shift+Enter to stay)' : 'Use this take in the export'}">${s.id === pid ? '★ Picked' : '☆ Pick'} <kbd>↵</kbd></button>
+        <button data-act="reject" aria-pressed="${rejected}" title="Skip this take: it moves down the ranking and is never auto-filled">${rejected ? 'Unreject' : 'Reject'} <kbd>X</kbd></button></div></div>`;
   }).join('');
+  el.setAttribute('role', 'listbox');
+  el.setAttribute('aria-label', 'Takes of this line');
   el.querySelectorAll('.take').forEach((d) => {
     d.addEventListener('click', (e) => {
       const act = e.target.closest('button')?.dataset.act;
@@ -821,7 +989,8 @@ function renderClipSide(head, el) {
   const c = clipInfo(S.clip);
   head.innerHTML = `<span class="grow">${c ? esc(c.name) : 'Clip'}</span>`;
   if (!c) { el.innerHTML = ''; return; }
-  const source = `<div class="section"><h4>Source</h4><div class="src-path" title="${esc(c.path)}">${esc(c.path)}</div>
+  const shown = S.state.cloud ? c.name : c.path;
+  const source = `<div class="section"><h4>Source</h4><div class="src-path" title="${esc(shown)}">${esc(shown)}</div>
     ${c.remote ? `<div class="src-path">Aspera: ${esc(c.remote.remote)}</div>` : ''}
     ${c.timecode || c.tc_seconds != null ? `<div class="src-path">Start TC ${esc(c.timecode || tcString(c.tc_seconds, S.settings.audioFps))}</div>` : ''}</div>`;
   if (isAudio(c.id)) {
@@ -839,16 +1008,17 @@ function renderClipSide(head, el) {
   const words = S.A?.clips[c.id]?.words || [];
   const total = chunks.reduce((a, r) => a + r.end - r.start, 0);
   el.innerHTML = source + `
-    <div class="section"><h4>Camera direction</h4>
-      ${center ? `<div>${manual ? 'Calibrated manually' : 'Auto-detected'} (${center.cx.toFixed(1)}°, ${center.cy.toFixed(1)}°)</div>
-      <div class="hint" style="color:var(--dim);font-size:12px;margin-top:4px">If eye contact looks wrong, pause on a frame where you're looking into the lens and calibrate.</div>
-      <div class="row"><button class="small" onclick="calibrate(false)">Calibrate here <kbd>C</kbd></button>
-        <button class="small" onclick="calibrate(true)">…for all clips <kbd>⇧C</kbd></button>
-        ${manual ? '<button class="small" onclick="resetCalib()">Reset to auto</button>' : ''}</div>`
-      : '<div style="color:var(--dim)">Waiting for gaze tracking…</div>'}
+    <div class="section"><h4>Where the lens is</h4>
+      ${center ? `<div>${manual ? 'Set by you from a frame' : 'Found automatically'}</div>
+      <div class="hint">If eye contact looks wrong, pause on a frame where you're looking straight into the lens and use this frame.</div>
+      <div class="row"><button class="small" onclick="calibrate(false)">This frame is me looking at the lens <kbd>C</kbd></button>
+        <button class="small" onclick="calibrate(true)">…use it for every clip <kbd>⇧C</kbd></button>
+        ${manual ? '<button class="small" onclick="resetCalib()">Go back to automatic</button>' : ''}</div>`
+      : '<div class="hint">Waiting for eye tracking…</div>'}
     </div>
-    <div class="section"><h4>Eye-contact chunks ≥ ${S.settings.minChunk}s · ${chunks.length} · ${fmt(total)} total</h4>
-      <div class="row"><button class="small" onclick="exportChunks()" ${chunks.length ? '' : 'disabled'}>Export chunks to Premiere</button></div></div>
+    <div class="section"><h4>Eye-contact stretches of ${S.settings.minChunk}s or more · ${chunks.length} · ${fmt(total)} total</h4>
+      <div class="row"><button class="small" onclick="exportChunks()" ${chunks.length ? '' : 'disabled'}
+        title="A Premiere XML sequence of just these stretches from this clip (not your script picks)">Export these stretches as a sequence</button></div></div>
     ${chunks.map((r, i) => {
       const text = words.filter((w) => w.s >= r.start && w.e <= r.end).map((w) => w.w).join(' ');
       return `<div class="chunk ${S.chunk === i ? 'sel' : ''}" data-chunk="${i}"><span class="ct">${fmt(r.start)} – ${fmt(r.end)}</span>
@@ -866,7 +1036,7 @@ function clipChunks(id) {
 
 /* ---------------- stacked takes: every take of the line, one row each ---------------- */
 
-const GAZE_COLORS = { 1: 'rgba(61,220,132,0.55)', 0: 'rgba(255,92,92,0.55)', '-1': 'rgba(74,79,88,0.6)' };
+const GAZE_COLORS = { 1: 'rgba(61,220,132,0.55)', 0: 'rgba(255,92,92,0.55)', '-1': 'rgba(107,113,124,0.6)' };
 
 // CSS gradient of eye contact over [s, e], so a cell shows where within the word the look changes.
 function gazeGradient(id, s, e) {
@@ -902,7 +1072,7 @@ function renderStack() {
       const cells = tokens.map((tok, j) => {
         const c = s.cols?.[j];
         if (!c) return `<div class="cell miss" title="not said: ${esc(tok)}">${esc(tok)}</div>`;
-        const mark = c.pre ? `<i class="extra" title="said before this word: ${esc(c.pre.join(' '))}">+${c.pre.length}</i>` : '';
+        const mark = c.pre ? `<i class="extra" title="${c.pre.length} extra word${c.pre.length > 1 ? 's' : ''} before this one: ${esc(c.pre.join(' '))}">+${c.pre.length}</i>` : '';
         const bg = isAudio(s.clip) ? 'rgba(91,157,255,0.25)' : gazeGradient(s.clip, c.s, c.e);
         return `<div class="cell ${c.k}" data-seg="${s.id}" data-s="${c.s}" data-e="${c.e}" style="background:${bg}"
           title="${esc(c.k === 'sub' ? `said “${c.w}”, script “${tok}”` : c.w)} · ${fmt(c.s)}">${mark}${esc(c.w)}</div>`;
@@ -916,8 +1086,8 @@ function renderStack() {
       <div class="tl"><canvas data-stack="${s.id}" data-span="${span}"></canvas></div></div>`).join('');
   }
   el.innerHTML = `<div class="stack-head"><span class="grow">All takes of this line · ${segs.length}</span>
-      <span class="lg"><i style="background:${GAZE_COLORS[1]}"></i>eye contact <i style="background:${GAZE_COLORS[0]}"></i>looking away <i style="background:${GAZE_COLORS[-1]}"></i>no face</span>
-      <span class="seg"><button class="${align === 'words' ? 'on' : ''}" data-align="words">Line up words</button><button class="${align === 'time' ? 'on' : ''}" data-align="time">Line up time</button></span></div>
+      <span class="lg"><i style="background:${GAZE_COLORS[1]}"></i>eye contact <i class="away-swatch"></i>looking away <i style="background:${GAZE_COLORS[-1]}"></i>no face</span>
+      <span class="seg" role="group" aria-label="Line up takes by"><button class="${align === 'words' ? 'on' : ''}" aria-pressed="${align === 'words'}" data-align="words" title="Each script word in its own column, to compare delivery word by word">By word</button><button class="${align === 'time' ? 'on' : ''}" aria-pressed="${align === 'time'}" data-align="time" title="Each take on a time scale, to compare pace">By time</button></span></div>
     <div class="stack-body">${body}</div>`;
   el.querySelectorAll('[data-align]').forEach((b) => b.addEventListener('click', () => { S.settings.stackAlign = b.dataset.align; saveState(['settings']); renderStack(); }));
   el.querySelectorAll('.sl[data-seg]').forEach((d) => d.addEventListener('click', () => selectSeg(d.dataset.seg)));
@@ -981,7 +1151,7 @@ function renderDiff() {
   if (S.view === 'script') {
     const seg = S.segById[S.seg];
     if (!seg) { el.innerHTML = S.A?.lines?.length ? '' : ''; return; }
-    el.innerHTML = `<div class="legend"><span class="sub">changed</span><span class="ins">extra</span><span class="fill">filler</span><span class="miss">missing</span></div>` +
+    el.innerHTML = `<div class="legend"><span>What was said, compared with the script:</span><span class="sub">changed word</span><span class="ins">extra word</span><span class="fill">filler (um)</span><span class="miss">missing</span></div>` +
       seg.items.map((it) => {
         if (it.k === 'miss') return `<span class="miss">${esc(it.w)}</span>`;
         const title = it.k === 'sub' ? ` title="script: ${esc(it.x)}"` : '';
@@ -990,7 +1160,7 @@ function renderDiff() {
   } else {
     const words = S.A?.clips[S.clip]?.words;
     if (!words) { el.innerHTML = `<span style="color:var(--dim)">Transcript not ready yet.</span>`; return; }
-    el.innerHTML = (isAudio(S.clip) ? '' : `<div class="legend"><span>Underline: green = eye contact, red = looking away</span></div>`) +
+    el.innerHTML = (isAudio(S.clip) ? '' : `<div class="legend"><span>Underline: solid green = eye contact, dashed red = looking away</span></div>`) +
       words.map((w) => {
         const v = lookAt(S.clip, (w.s + w.e) / 2);
         return `<span class="w ${v === 1 ? 'g1' : v === 0 ? 'g0' : ''}" data-s="${w.s}" data-e="${w.e}">${esc(w.w)}</span>`;
@@ -1016,17 +1186,38 @@ function highlightWord() {
   lastCur = cur;
 }
 
+// [keys, what it does, shown in the footer]
+const SHORTCUTS = {
+  script: [['↑ ↓', 'Previous / next line', 1], ['← →', 'Previous / next take', 1], ['1–9', 'Jump to take', 1], ['↵', 'Pick take (and go to the next line)', 1],
+    ['⇧↵', 'Pick take and stay on this line'], ['X', 'Reject take', 1], ['N', 'Next line without a pick', 1], ['R', 'Replay take', 1],
+    ['⌘Z / ⌘⇧Z', 'Undo / redo pick or reject']],
+  clips: [['↑ ↓', 'Previous / next clip', 1], ['← →', 'Previous / next eye-contact stretch', 1],
+    ['C', 'This frame is me looking at the lens', 1], ['⇧C', 'Use this frame for every clip']],
+  both: [['Space', 'Play / pause', 1], ['J K L', 'Reverse / pause / forward (press again to go faster)', 1], [', .', 'Step one frame back / forward'],
+    ['V', 'Switch between Script and Clips', 1], ['?', 'All keyboard shortcuts', 1], ['Esc', 'Close a dialog']],
+};
+
 function renderKeys() {
-  const k = S.view === 'script'
-    ? [['↑↓', 'line'], ['←→', 'take'], ['1–9', 'jump to take'], ['Space', 'play'], ['J K L', 'reverse / pause / forward'], ['R', 'replay'], ['↵', 'pick'], ['X', 'reject'], ['Tab', 'clips view']]
-    : [['↑↓', 'clip'], ['←→', 'chunk'], ['Space', 'play'], ['J K L', 'reverse / pause / forward'], ['C', 'calibrate here'], ['⇧C', 'calibrate all'], ['Tab', 'script view']];
-  $('#keys').innerHTML = k.map(([a, b]) => `<span><kbd>${a}</kbd> ${b}</span>`).join('');
+  const k = [...SHORTCUTS[S.view], ...SHORTCUTS.both].filter((x) => x[2]);
+  $('#keys').innerHTML = k.map(([a, b]) => `<span><kbd>${a}</kbd> ${esc(b.replace(/ \(.*\)$/, ''))}</span>`).join('');
+}
+
+function openShortcuts() {
+  const sec = (title, rows) => `<h5>${title}</h5><dl class="keys-list">${rows.map(([a, b]) => `<dt><kbd>${a}</kbd></dt><dd>${esc(b)}</dd>`).join('')}</dl>`;
+  modal(`<h3 id="modal-title">Keyboard shortcuts</h3>${sec('Script view', SHORTCUTS.script)}${sec('Clips view', SHORTCUTS.clips)}${sec('Anywhere', SHORTCUTS.both)}
+    <h5>In the script editor</h5><dl class="keys-list"><dt><kbd>⌘↵</kbd></dt><dd>Save the script</dd></dl>
+    <div class="foot"><span class="grow"></span><button class="primary" onclick="closeModal()">Close</button></div>`);
 }
 
 /* ---------------- actions ---------------- */
 
 function selectLine(idx, autoplay = true) {
   S.line = idx;
+  S.order = {};
+  if (S.A) {
+    computeAll();
+    S.order[idx] = (S.byLine[idx] || []).map((s) => s.id);
+  }
   const segs = lineSegs(idx);
   const pid = pickedId(idx);
   const seg = segs.find((s) => s.id === pid) || segs.find((s) => !S.rejects.has(s.id)) || segs[0];
@@ -1034,6 +1225,22 @@ function selectLine(idx, autoplay = true) {
   renderLeft(); renderRight(); renderDiff();
   if (seg) playSeg(seg, autoplay);
   else { S.range = null; video.pause(); }
+  playerHint();
+}
+
+// What the empty player says, so a black box never looks broken.
+function playerHint() {
+  const el = $('#player-msg');
+  if (S.loadedClip || (S.view === 'script' ? S.seg : S.clip)) return;
+  let msg = '';
+  if (!S.state?.folder) msg = 'Start a new review to bring in your takes and script.';
+  else if (inSetup()) msg = 'Finish setting up the review to start.';
+  else if (!(S.state.clips || []).length) msg = S.state.cloud ? 'No clips yet. Open New review to upload some.' : 'No video or audio files in this folder.';
+  else if (S.view === 'script' && S.line != null && !lineSegs(S.line).length)
+    msg = transcribing() ? `Transcribing… takes of this line appear as each clip finishes (${S.state.clips.filter((c) => c.asr.status === 'done').length} of ${S.state.clips.length} done).`
+      : 'No takes of this line were found.';
+  else if (S.view === 'script' && S.line == null) msg = 'Pick a line on the left.';
+  el.textContent = msg;
 }
 
 function selectSeg(id, autoplay = true) {
@@ -1058,21 +1265,50 @@ function moveSeg(d) {
   selectSeg(segs[i].id);
 }
 
-function togglePick(seg) {
+/* Undo keeps snapshots of picks and rejects; anything else (script, settings) isn't undoable here. */
+S.redo = [];
+function snapshot() { return { picks: { ...(S.state.picks || {}) }, rejects: [...S.rejects] }; }
+function remember() { S.undo.push(snapshot()); if (S.undo.length > 100) S.undo.shift(); S.redo = []; }
+function restore(from, to) {
+  const snap = from.pop();
+  if (!snap) return toast('Nothing to undo');
+  to.push(snapshot());
+  S.state.picks = snap.picks;
+  S.rejects = new Set(snap.rejects);
+  saveState(['picks', 'rejects']);
+  computeAll();
+  renderLeft(); renderRight(); renderStack();
+}
+const undo = () => restore(S.undo, S.redo);
+const redo = () => restore(S.redo, S.undo);
+
+const lineNo = (idx) => spokenLines().findIndex((l) => l.idx === idx) + 1;
+
+function togglePick(seg, advance = false) {
   if (!seg) return;
+  remember();
   const key = lineByIdx(seg.line).key;
   S.state.picks ||= {};
-  if (S.state.picks[key] === seg.id) delete S.state.picks[key];
+  const picking = S.state.picks[key] !== seg.id;
+  if (!picking) delete S.state.picks[key];
   else { S.state.picks[key] = seg.id; S.rejects.delete(seg.id); }
   S.seg = seg.id;
   saveState(['picks', 'rejects']);
   computeAll();
   renderLeft(); renderRight(); renderStack();
+  toast(picking ? `Picked ${seg.partial ? 'the partial take' : `take ${seg.attempt}`} for line ${lineNo(seg.line)}` : `Unpicked line ${lineNo(seg.line)}`,
+    { action: ['Undo', undo] });
+  if (picking && advance) {
+    const ls = spokenLines(), i = ls.findIndex((l) => l.idx === seg.line);
+    if (i >= 0 && i < ls.length - 1) selectLine(ls[i + 1].idx);
+  }
 }
 
 function toggleReject(seg) {
   if (!seg) return;
-  if (S.rejects.has(seg.id)) S.rejects.delete(seg.id);
+  remember();
+  const rejecting = !S.rejects.has(seg.id);
+  if (!rejecting) S.rejects.delete(seg.id);
   else {
     S.rejects.add(seg.id);
     const key = lineByIdx(seg.line).key;
@@ -1081,6 +1317,7 @@ function toggleReject(seg) {
   saveState(['picks', 'rejects']);
   computeAll();
   renderLeft(); renderRight(); renderStack();
+  toast(rejecting ? `Rejected ${seg.partial ? 'the partial take' : `take ${seg.attempt}`}` : 'Take restored', { action: ['Undo', undo] });
 }
 
 function selectClip(id) {
@@ -1123,12 +1360,14 @@ function calibrate(all) {
   if (xs.length < 2) return toast('No face detected at the playhead');
   const c = { cx: median(xs), cy: median(ys), src: gazeSource(g) };
   S.state.calib ||= {};
+  const before = JSON.parse(JSON.stringify(S.state.calib));
   if (all) for (const cl of S.state.clips) S.state.calib[cl.id] = c;
   else S.state.calib[id] = c;
   saveState(['calib']);
   computeAll();
   render();
-  toast(all ? 'Calibrated all clips to this frame' : 'Calibrated this clip to this frame');
+  toast(all ? 'Eye contact now measured from this frame in every clip' : 'Eye contact in this clip now measured from this frame', {
+    ms: 7000, action: ['Undo', () => { S.state.calib = before; saveState(['calib']); computeAll(); render(); }] });
 }
 
 function resetCalib() {
@@ -1141,6 +1380,7 @@ function resetCalib() {
 function setView(v) {
   if (S.view === v) return;
   S.view = v;
+  $('#player-msg').textContent = '';
   if (v === 'clips') {
     if (S.range) S.clip = S.range.clip;
     S.range = null;
@@ -1153,66 +1393,129 @@ function setView(v) {
   }
 }
 
-/* ---------------- new review: video, then script, then open ---------------- */
+/* ---------------- new review: takes, then script, then open ---------------- */
 
 S.setup = { active: false, files: [], draft: null };
 const inSetup = () => S.state?.folder && S.state.started === false;
+const SCRIPT_TYPES = '.txt,.md,.fountain,.docx,.doc,.odt,.rtf,.html,.htm';
+const MEDIA_TYPES = 'video/*,audio/*,.mxf,.mts,.m2ts,.bwf,.caf,.mkv';
 
-function openSetup(fresh = !inSetup()) {
+async function openSetup(fresh = !inSetup()) {
+  if (S.state?.cloud && fresh) return openProjects();
   if (fresh) S.setup = { active: true, files: [], draft: S.setup.draft };
   else {
     S.setup.active = true;
     S.setup.files = (S.state.files || []).map((f) => `${S.state.folder.replace(/\/$/, '')}/${f}`);
   }
   const script = S.setup.draft ?? (fresh ? '' : S.state.script || '');
-  modal(`<h3>New review</h3>
+  const cloud = S.state?.cloud;
+  const takes = cloud
+    ? `<label class="dropzone" id="drop-media" tabindex="0"><input type="file" id="media-input" multiple accept="${MEDIA_TYPES}" hidden>
+        <span><b>Drag your clips here</b> or click to choose files</span><span class="dim">Video or audio. Big files are fine; they upload in the background.</span></label>`
+    : `<div class="row"><button onclick="setupFiles()">Choose files…</button><button onclick="setupFolder()">Choose a folder…</button>
+        <button onclick="setupAspera()" title="Download clips from IBM Aspera on Cloud">From Aspera…</button></div>`;
+  modal(`<h3 id="modal-title">${cloud ? esc(S.state.name || 'New review') : 'New review'}</h3>
     <div class="steps">
-      <div class="step" id="step-video"><div class="sn">1</div><div class="sb"><h4>Bring in your video</h4>
-        <div class="row"><button onclick="setupFiles()">Choose video files…</button><button onclick="setupFolder()">Choose a folder…</button>
-          <button onclick="setupAspera()">From Aspera…</button></div>
-        <div id="setup-files" class="setup-files"></div></div></div>
+      <div class="step" id="step-video"><div class="sn">1</div><div class="sb"><h4>Bring in your takes <span class="dim">(video or audio)</span></h4>
+        ${takes}<div id="setup-files" class="setup-files"></div></div></div>
       <div class="step" id="step-script"><div class="sn">2</div><div class="sb"><h4>Add your script</h4>
-        <div class="row"><button onclick="setupLoadScript()">Load script file…</button><span class="hint">.txt, .docx, .rtf — or paste it below</span></div>
-        <textarea id="script-text" spellcheck="false" placeholder="# Intro&#10;Paste your script here. Each sentence becomes a line you can pick a take for.&#10;Lines starting with # are section headers; [bracketed] text is treated as notes."></textarea>
-        <label class="hint">Split into <select id="split-mode"><option value="sentence">sentences</option><option value="line">lines (one per line break)</option></select></label></div></div>
-      <div class="step" id="step-open"><div class="sn">3</div><div class="sb"><h4>Open</h4>
+        <div class="row"><label class="btn"><input type="file" id="script-input" accept="${SCRIPT_TYPES}" hidden>Load a script file…</label>
+          <span class="hint">Word, text, RTF or HTML, or paste it below. You can also drop the file on the box.</span></div>
+        <textarea id="script-text" spellcheck="false" aria-label="Script" placeholder="# Intro&#10;Paste your script here. Each sentence becomes a line you can pick a take for.&#10;Lines starting with # are section headers; [bracketed] text is treated as notes."></textarea>
+        <div class="row split-row"><span class="hint">Make a line to pick for each</span>
+          <span class="seg" role="radiogroup" aria-label="Split the script into"><button type="button" data-split="sentence" role="radio">sentence</button><button type="button" data-split="line" role="radio">line of the script</button></span>
+          <span class="hint" id="line-count"></span></div></div></div>
+      <div class="step" id="step-open"><div class="sn">3</div><div class="sb"><h4>Open the review</h4>
         <div class="hint" id="setup-note"></div>
         <button class="primary" id="setup-open" onclick="setupOpen()">Open review</button></div></div>
     </div>`, () => { S.setup.draft = $('#script-text').value; S.setup.active = false; return true; });
   $('#script-text').value = script;
-  $('#split-mode').value = S.settings.split;
+  S.setup.split = S.settings.split;
+  document.querySelectorAll('[data-split]').forEach((b) => b.addEventListener('click', () => { S.setup.split = b.dataset.split; renderSetup(); }));
   $('#script-text').addEventListener('input', renderSetup);
+  $('#script-input').addEventListener('change', (e) => e.target.files[0] && loadScriptFile(e.target.files[0]));
+  dropTarget($('#script-text'), (files) => files[0] && loadScriptFile(files[0]));
+  if (cloud) {
+    $('#media-input').addEventListener('change', (e) => { uploadFiles([...e.target.files]); e.target.value = ''; });
+    $('#drop-media').addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); $('#media-input').click(); } });
+    dropTarget($('#drop-media'), uploadFiles);
+  }
   renderSetup();
+}
+
+function dropTarget(el, onFiles) {
+  el.addEventListener('dragover', (e) => { e.preventDefault(); el.classList.add('over'); });
+  el.addEventListener('dragleave', () => el.classList.remove('over'));
+  el.addEventListener('drop', (e) => { e.preventDefault(); el.classList.remove('over'); onFiles([...e.dataTransfer.files]); });
+}
+
+function countLines(text, split) {
+  const body = text.split('\n').filter((l) => l.trim() && !l.trim().startsWith('#')).map((l) => l.replace(/\[[^\]]*\]/g, ''));
+  if (split === 'line') return body.filter((l) => l.trim()).length;
+  return body.join(' ').split(/(?<=[.!?])\s+/).filter((s) => /\w/.test(s)).length;
 }
 
 function renderSetup() {
   const el = $('#setup-files');
   if (!el || !S.setup.active) return;
+  const cloud = S.state?.cloud;
   const clips = S.state?.folder && inSetup() ? S.state.clips || [] : [];
-  el.innerHTML = clips.length ? clips.map((c) => `<div class="sf"><span class="nm" title="${esc(c.path)}">${c.has_video === false ? '🎙' : '🎬'} ${esc(c.name)}</span>
-      <span class="dim">${c.duration ? fmt(c.duration) : ''}</span>
-      <span class="dim">${c.media.status === 'done' ? '✓ ready' : c.media.status === 'error' ? `<span class="err">✕ ${esc(c.media.error || 'failed')}</span>` : `preparing ${pct(c.media.progress)}`}</span>
-      ${S.setup.files.length ? `<button class="small x" title="Remove" data-path="${esc(c.path)}">✕</button>` : '<span></span>'}</div>`).join('')
-    + `<div class="dim" style="margin-top:4px">${clips.length} file${clips.length > 1 ? 's' : ''} in ${esc(S.state.folder)}</div>`
-    : '<div class="dim">No video yet.</div>';
-  el.querySelectorAll('button[data-path]').forEach((b) => b.addEventListener('click', () => setupRemove(b.dataset.path)));
-  const hasVideo = clips.length > 0, hasScript = !!$('#script-text').value.trim();
-  $('#step-video').classList.toggle('done', hasVideo);
+  const names = new Set(clips.map((c) => c.name));
+  const ups = Object.values(S.uploading).filter((u) => !(u.done && names.has(u.final)));
+  const serverUps = (S.state?.uploads || []).filter((u) => u.state === 'copying' && !names.has(u.name));
+  const status = (c) => c.media.status === 'done' ? '✓ ready' : c.media.status === 'error' ? `<span class="err">✕ ${esc(friendlyError(c.media.error))}</span>`
+    : c.media.status === 'running' ? `preparing ${pct(c.media.progress)}` : 'waiting to process';
+  el.innerHTML = [
+    ...ups.map((u) => `<div class="sf"><span class="nm">⬆ ${esc(u.name)}</span><span class="dim">${fmtSize(u.size)}</span>
+      <span class="dim">${u.error ? `<span class="err">✕ ${esc(u.error)}</span>` : u.done ? 'uploaded, copying…' : `<span class="pb"><i style="width:${(u.sent / u.size) * 100}%"></i></span> ${pct(u.sent / u.size)}`}</span>
+      ${u.done || u.error ? '<span></span>' : `<button class="small x" aria-label="Cancel upload of ${esc(u.name)}" data-cancel="${esc(u.id)}">✕</button>`}</div>`),
+    ...serverUps.filter((u) => !ups.some((x) => x.final === u.name)).map((u) => `<div class="sf"><span class="nm">⬆ ${esc(u.name)}</span><span class="dim">${fmtSize(u.size)}</span><span class="dim">copying…</span><span></span></div>`),
+    ...clips.map((c) => `<div class="sf"><span class="nm" title="${esc(cloud ? c.name : c.path)}">${c.has_video === false ? '🎙' : '🎬'} ${esc(c.name)}</span>
+      <span class="dim">${c.duration ? fmt(c.duration) : ''}</span><span class="dim">${status(c)}</span>
+      ${cloud || S.setup.files.length ? `<button class="small x" aria-label="Remove ${esc(c.name)}" data-rm="${esc(cloud ? c.id : c.path)}">✕</button>` : '<span></span>'}</div>`),
+  ].join('') + (clips.length ? `<div class="dim" style="margin-top:4px">${clips.length} file${clips.length > 1 ? 's' : ''}${cloud ? '' : ` in ${esc(S.state.folder)}`}</div>`
+    : ups.length || serverUps.length ? '' : `<div class="dim">${cloud ? 'Nothing uploaded yet.' : 'No takes yet.'}</div>`);
+  el.querySelectorAll('button[data-rm]').forEach((b) => b.addEventListener('click', () => setupRemove(b.dataset.rm)));
+  el.querySelectorAll('button[data-cancel]').forEach((b) => b.addEventListener('click', () => cancelUpload(b.dataset.cancel)));
+  const pending = ups.some((u) => !u.error) || serverUps.length;
+  const hasVideo = clips.length > 0 || pending, text = $('#script-text').value, hasScript = !!text.trim();
+  document.querySelectorAll('[data-split]').forEach((b) => { const on = b.dataset.split === S.setup.split; b.classList.toggle('on', on); b.setAttribute('aria-checked', on); });
+  $('#line-count').textContent = hasScript ? `→ about ${countLines(text, S.setup.split)} lines` : '';
+  $('#step-video').classList.toggle('done', clips.length > 0);
   $('#step-script').classList.toggle('done', hasScript);
-  $('#step-script').classList.toggle('off', !hasVideo);
   $('#step-open').classList.toggle('off', !hasVideo);
-  $('#setup-open').disabled = !hasVideo;
-  $('#setup-note').textContent = !hasVideo ? 'Bring in video first.'
-    : `Transcription runs on this Mac with faster-whisper and starts when you open${hasScript ? ', using your script for names and spellings' : ''}. Previews and eye tracking are already being prepared.`;
+  const open = $('#setup-open');
+  open.disabled = !hasVideo;
+  open.textContent = hasScript ? 'Open review' : 'Open without a script';
+  $('#setup-note').textContent = !hasVideo ? 'Bring in at least one take first.'
+    : (hasScript ? `Transcription starts when you open, using your script to get names and spellings right.`
+      : 'Without a script you can still find the stretches where you look into the lens in each clip, and add a script later.')
+      + (pending ? ' Files still uploading are added as they arrive.' : ' Previews and eye tracking are already being prepared.');
+}
+
+async function loadScriptFile(file) {
+  try {
+    let text;
+    if (/\.(txt|md|fountain)$/i.test(file.name)) text = await file.text();
+    else {
+      const r = await fetch(`/api/script-file?name=${encodeURIComponent(file.name)}`, { method: 'POST', body: file });
+      if (!r.ok) throw await apiError(r);
+      text = (await r.json()).text;
+    }
+    $('#script-text').value = text.trim();
+    renderSetup();
+    toast(`Loaded ${file.name}`);
+  } catch (e) { toast(e.message, { kind: 'error' }); }
 }
 
 async function setupNew(body) {
   await flushSave();
   try {
     await api.post('/api/new', body);
-  } catch (e) { return toast(e.message, 6000); }
+  } catch (e) { return toast(e.message, { kind: 'error' }); }
   S.line = S.seg = S.clip = S.loadedClip = null;
   S.range = null;
+  S.undo = []; S.redo = [];
   await refreshState();
   // the server resolves paths (e.g. /tmp → /private/tmp); match its spelling so removal finds them
   S.setup.files = (S.state.files || []).map((f) => `${S.state.folder.replace(/\/$/, '')}/${f}`);
@@ -1235,8 +1538,13 @@ async function setupFolder() {
   await setupNew({ folder });
 }
 
-async function setupRemove(path) {
-  S.setup.files = S.setup.files.filter((f) => f !== path);
+async function setupRemove(key) {
+  if (S.state.cloud) {
+    try { await api.post('/api/remove-file', { clip: key }); } catch (e) { return toast(e.message, { kind: 'error' }); }
+    await refreshState();
+    return renderSetup();
+  }
+  S.setup.files = S.setup.files.filter((f) => f !== key);
   if (!S.setup.files.length) return toast('Keep at least one file, or choose different ones');
   await setupNew({ files: S.setup.files });
 }
@@ -1248,21 +1556,10 @@ function setupAspera() {
   openAspera();
 }
 
-async function setupLoadScript() {
-  try {
-    const r = await (await api.post('/api/pick-script')).json();
-    if (r.text == null) return;
-    $('#script-text').value = r.text.trim();
-    renderSetup();
-    toast(`Loaded ${r.name}`);
-  } catch (e) { toast(e.message, 6000); }
-}
-
 async function setupOpen() {
   const script = $('#script-text').value;
-  if (!script.trim() && !confirm('Open without a script? You can still find eye-contact chunks in each clip, and add a script later.')) return;
   S.state.script = script;
-  S.settings.split = $('#split-mode').value;
+  S.settings.split = S.setup.split || S.settings.split;
   S.setup = { active: false, files: [], draft: null };
   closeModal(true);
   await api.post('/api/state', { script, settings: S.settings });
@@ -1274,25 +1571,182 @@ async function setupOpen() {
   render();
   if (S.view === 'script' && S.line != null) selectLine(S.line, false);
   else if (S.clip) selectClip(S.clip);
+  playerHint();
+}
+
+/* ---------------- hosted: reviews list and uploads ---------------- */
+
+async function openProjects() {
+  let list = [];
+  try { list = (await api.get('/api/projects')).projects; } catch (e) { toast(e.message, { kind: 'error' }); }
+  const ago = (t) => { const m = (Date.now() / 1000 - t) / 60; return m < 60 ? `${Math.max(1, Math.round(m))} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : new Date(t * 1000).toLocaleDateString(); };
+  modal(`<h3 id="modal-title">Reviews</h3>
+    <div class="new-review"><input id="new-name" placeholder="Name this review, e.g. Standup: Miami flooding" aria-label="Review name">
+      <button class="primary" onclick="createReview()">Start a new review</button></div>
+    ${list.length ? `<h5>Your reviews</h5><div class="proj-list">${list.map((p) => `<div class="proj ${p.id === S.state.folder?.split('/').pop() ? 'cur' : ''}">
+        <button class="link nm" data-open="${esc(p.id)}">${esc(p.name)}</button>
+        <span class="dim">${p.clips} clip${p.clips === 1 ? '' : 's'} · ${p.picks} pick${p.picks === 1 ? '' : 's'} · ${ago(p.modified)}</span>
+        <button class="small" data-del="${esc(p.id)}" aria-label="Delete ${esc(p.name)}">Delete</button></div>`).join('')}</div>`
+      : '<div class="hint">You have no reviews yet. Name one above to start.</div>'}
+    <div class="hint">Reviews are private to you. Delete ones you're done with: their footage takes up space on the shared server.</div>
+    <div class="foot"><span class="grow"></span><button onclick="closeModal()">Close</button></div>`);
+  $('#new-name').addEventListener('keydown', (e) => { if (e.key === 'Enter') createReview(); });
+  $('#new-name').focus();
+  document.querySelectorAll('[data-open]').forEach((b) => b.addEventListener('click', () => openReview(b.dataset.open)));
+  document.querySelectorAll('[data-del]').forEach((b) => b.addEventListener('click', async () => {
+    if (!confirm('Delete this review and its uploaded clips? This can\'t be undone.')) return;
+    try { await api.post('/api/projects/delete', { id: b.dataset.del }); } catch (e) { return toast(e.message, { kind: 'error' }); }
+    await refreshState(); render(); openProjects();
+  }));
+}
+
+async function createReview() {
+  const name = $('#new-name').value.trim();
+  S.setup = { active: true, files: [], draft: null };
+  await setupNew({ name });
+  openSetup(false);
+}
+
+async function openReview(id) {
+  await flushSave();
+  try { await api.post('/api/open', { id }); } catch (e) { return toast(e.message, { kind: 'error' }); }
+  closeModal(true);
+  S.line = S.seg = S.clip = S.loadedClip = null;
+  S.range = null;
+  S.undo = []; S.redo = [];
+  await refreshState();
+  S.doneSig = '';
+  await poll();
+  if (inSetup()) openSetup(false);
+}
+
+const UPLOAD_CONCURRENCY = 4;
+
+async function uploadFiles(files) {
+  for (const file of files) {
+    const id = Math.random().toString(36).slice(2);
+    const u = S.uploading[id] = { id, name: file.name, size: file.size, sent: 0, done: false, xhrs: new Set() };
+    renderSetup();
+    try {
+      const up = await (await api.post('/api/upload/start', { name: file.name, size: file.size })).json();
+      u.key = up.key; u.uploadId = up.upload_id; u.final = up.key.split('/').pop();
+      const sent = new Array(up.parts + 1).fill(0), etags = [];
+      let next = 1;
+      const worker = async () => {
+        while (next <= up.parts && !u.cancelled) {
+          const n = next++;
+          const blob = file.slice((n - 1) * up.part_size, Math.min(n * up.part_size, file.size));
+          etags.push({ n, etag: await putPart(u, up.urls[n], blob, (b) => { sent[n] = b; u.sent = sent.reduce((a, x) => a + x, 0); }) });
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(UPLOAD_CONCURRENCY, up.parts) }, worker));
+      if (u.cancelled) continue;
+      await api.post('/api/upload/complete', { key: up.key, upload_id: up.upload_id, parts: etags });
+      u.done = true; u.sent = u.size;
+    } catch (e) {
+      if (!u.cancelled) { u.error = e.message || 'upload failed'; toast(`Upload of ${file.name} failed: ${u.error}`, { kind: 'error' }); }
+    }
+    renderSetup();
+    renderHeader();
+  }
+  poll();
+}
+
+function putPart(u, url, blob, onProgress, tries = 3) {
+  return new Promise((resolve, reject) => {
+    const x = new XMLHttpRequest();
+    u.xhrs.add(x);
+    x.open('PUT', url);
+    x.upload.onprogress = (e) => { onProgress(e.loaded); renderSetupSoon(); };
+    x.onload = () => {
+      u.xhrs.delete(x);
+      if (x.status >= 200 && x.status < 300) { onProgress(blob.size); resolve(x.getResponseHeader('ETag')); }
+      else if (tries > 1) putPart(u, url, blob, onProgress, tries - 1).then(resolve, reject);
+      else reject(new Error(`storage returned ${x.status}`));
+    };
+    x.onerror = () => { u.xhrs.delete(x); tries > 1 && !u.cancelled ? setTimeout(() => putPart(u, url, blob, onProgress, tries - 1).then(resolve, reject), 2000) : reject(new Error('network error')); };
+    x.send(blob);
+  });
+}
+
+let setupTimer = null;
+function renderSetupSoon() { if (!setupTimer) setupTimer = setTimeout(() => { setupTimer = null; renderSetup(); renderHeader(); }, 400); }
+
+async function cancelUpload(id) {
+  const u = S.uploading[id];
+  if (!u) return;
+  u.cancelled = true;
+  u.xhrs.forEach((x) => x.abort());
+  if (u.key) api.post('/api/upload/abort', { key: u.key, upload_id: u.uploadId }).catch(() => {});
+  delete S.uploading[id];
+  renderSetup();
+}
+
+window.addEventListener('beforeunload', (e) => {
+  if (Object.values(S.uploading).some((u) => !u.done && !u.error)) { e.preventDefault(); e.returnValue = ''; }
+});
+
+async function openAccount() {
+  let me = {};
+  try { me = await api.get('/api/me'); } catch {}
+  modal(`<h3 id="modal-title">Account</h3>
+    <div>Signed in as <b>${esc(me.email || S.state.user || '')}</b></div>
+    <h5>Premiere panel</h5>
+    <div class="hint">The amilooking panel in Premiere needs this server's address and your personal token.
+      ${me.has_token ? 'You already have a token; making a new one turns the old one off.' : ''}</div>
+    <div id="token-out"></div>
+    <div class="row"><button onclick="makeToken()">${me.has_token ? 'Make a new token' : 'Get my panel token'}</button>
+      <a class="btn" href="/amilooking.ccx" download>Download the Premiere panel</a></div>
+    <div class="foot"><a class="btn" href="/auth/logout">Sign out</a><span class="grow"></span><button class="primary" onclick="closeModal()">Close</button></div>`);
+}
+
+async function makeToken() {
+  try {
+    const r = await (await api.post('/api/token')).json();
+    $('#token-out').innerHTML = `<div class="form" style="grid-template-columns:110px 1fr auto">
+      <label>Server</label><input readonly value="${esc(r.url)}"><button class="small" data-copy="${esc(r.url)}">Copy</button>
+      <label>Token</label><input readonly value="${esc(r.token)}"><button class="small" data-copy="${esc(r.token)}">Copy</button></div>
+      <div class="hint">Paste both into the panel's settings (the gear). This token is shown only once.</div>`;
+    document.querySelectorAll('[data-copy]').forEach((b) => b.addEventListener('click', () => navigator.clipboard.writeText(b.dataset.copy).then(() => toast('Copied'))));
+  } catch (e) { toast(e.message, { kind: 'error' }); }
 }
 
 /* ---------------- modals ---------------- */
 
-let modalGuard = null;
+let modalGuard = null, modalReturn = null;
 function modal(html, guard = null) {
-  $('#modal-card').innerHTML = html;
+  const card = $('#modal-card'), wasOpen = !$('#modal').classList.contains('hidden');
+  if (!wasOpen) modalReturn = document.activeElement;
+  card.innerHTML = `<button class="modal-x" onclick="closeModal()" aria-label="Close">✕</button>${html}`;
+  const h = card.querySelector('h3');
+  if (h) { h.id ||= 'modal-title'; card.setAttribute('aria-labelledby', h.id); }
   $('#modal').classList.remove('hidden');
   modalGuard = guard;
+  const first = card.querySelector('input:not([type=hidden]):not([hidden]):not([readonly]), textarea, select, .foot button.primary, button:not(.modal-x)');
+  (first || card).focus();
 }
 function closeModal(force) {
   if (!force && modalGuard && !modalGuard()) return;
   modalGuard = null;
   $('#modal').classList.add('hidden');
+  if (modalReturn && document.contains(modalReturn)) modalReturn.focus();
+  else document.activeElement?.blur();
+  modalReturn = null;
 }
 $('#modal').addEventListener('mousedown', (e) => { if (e.target.id === 'modal') closeModal(); });
+// Keeps Tab inside the open dialog.
+$('#modal').addEventListener('keydown', (e) => {
+  if (e.key !== 'Tab') return;
+  const els = [...$('#modal-card').querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])')]
+    .filter((x) => !x.disabled && !x.hidden && x.offsetParent !== null);
+  if (!els.length) return;
+  const first = els[0], last = els[els.length - 1];
+  if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+  else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+});
 
 function editScript() {
-  if (!S.state?.folder) return toast('Open a folder first');
+  if (!S.state?.folder) return toast('Start a review first');
   modal(`<h3>Script</h3>
     <div class="hint">Paste your script. Each sentence becomes a line you can pick a take for.
       Lines starting with <code>#</code> are section headers; <code>[bracketed]</code> text is treated as notes, not speech.</div>
@@ -1350,45 +1804,73 @@ function carryPicks(old) {
   S.state.picks = picks;
   if (changed) saveState(['picks']);
   render();
-  if (lost.length) toast(`${lost.length} pick${lost.length > 1 ? 's' : ''} no longer match the script (${lost.join(', ')}) — pick again`, 8000);
+  if (lost.length) toast(`${lost.length} pick${lost.length > 1 ? 's' : ''} no longer match the script (${lost.join(', ')}). Pick again.`, { kind: 'error', ms: 9000 });
 }
 
-const SETTINGS_FORM = [
-  ['Eye contact detection'],
-  ['thresh', 'Eye-contact tolerance (°)', 3, 25, 0.5],
-  ['yScaleModel', 'Extra vertical tolerance (×)', 1, 3, 0.1],
-  ['yScale', 'Extra vertical tolerance, face landmarks (×)', 1, 3, 0.1],
-  ['smooth', 'Smoothing window (s)', 0, 1, 0.05],
-  ['gapFill', 'Ignore glances shorter than (s)', 0, 1, 0.05],
-  ['minLook', 'Ignore eye contact shorter than (s)', 0, 2, 0.1],
-  ['minChunk', 'Min eye-contact chunk (s)', 0.5, 10, 0.5],
-  ['Ranking weights'],
-  ['wEye', 'Eye contact', 0, 100, 1],
-  ['wScript', 'Script accuracy', 0, 100, 1],
-  ['wFluency', 'No fillers / extra words', 0, 100, 1],
-  ['wRecency', 'Later takes', 0, 100, 1],
-  ['partialBelow', 'Partial take if coverage below', 0, 1, 0.05],
-  ['Export'],
-  ['preRoll', 'Handle before take (s)', 0, 1.5, 0.05],
-  ['postRoll', 'Handle after take (s)', 0, 1.5, 0.05],
-];
+// [key, label, min, max, step, help, format]
+const pctFmt = (v) => `${Math.round(v * 100)}%`;
+const secFmt = (v) => `${(+v).toFixed(2).replace(/0$/, '')}s`;
+const SETTINGS_FORM = {
+  ranking: [
+    ['wEye', 'Eye contact', 0, 100, 1, 'Looking into the lens'],
+    ['wScript', 'Script accuracy', 0, 100, 1, 'Saying the words as written'],
+    ['wFluency', 'Fluency', 0, 100, 1, 'No "um"s, "so"s or extra words'],
+    ['wRecency', 'Later takes', 0, 100, 1, 'A small bonus for later attempts, which are usually better'],
+  ],
+  playback: [
+    ['preRoll', 'Pad before each take', 0, 1.5, 0.05, 'Extra time kept before the first word, in previews and in the Premiere cut', secFmt],
+    ['postRoll', 'Pad after each take', 0, 1.5, 0.05, 'Extra time kept after the last word', secFmt],
+    ['partialBelow', 'Count a take as partial below', 0, 1, 0.05, 'Takes covering less of the line than this are false starts, hidden unless you ask', pctFmt],
+  ],
+  eye: [
+    ['thresh', 'Eye-contact tolerance', 3, 25, 0.5, 'How far your eyes can drift from the lens and still count, in degrees', (v) => `${v}°`],
+    ['yScaleModel', 'Extra up/down tolerance', 1, 3, 0.1, 'Up and down glances count this many times less than side to side', (v) => `${v}×`],
+    ['yScale', 'Extra up/down tolerance (face landmarks)', 1, 3, 0.1, 'The same, for the older face-landmarks method', (v) => `${v}×`],
+    ['smooth', 'Smoothing', 0, 1, 0.05, 'Averages gaze over this window to ignore jitter', secFmt],
+    ['gapFill', 'Ignore glances shorter than', 0, 1, 0.05, 'Very short look-aways still count as eye contact', secFmt],
+    ['minLook', 'Ignore eye contact shorter than', 0, 2, 0.1, 'Very short looks at the lens count as looking away', secFmt],
+    ['minChunk', 'Shortest eye-contact stretch (Clips view)', 0.5, 10, 0.5, 'Stretches shorter than this are not listed', secFmt],
+  ],
+};
 
 function openSettings() {
-  modal(`<h3>Settings</h3><div class="form">${SETTINGS_FORM.map((f) => f.length === 1 ? `<h5>${f[0]}</h5>`
-    : `<label for="set-${f[0]}">${f[1]}</label><input type="range" id="set-${f[0]}" data-k="${f[0]}" min="${f[2]}" max="${f[3]}" step="${f[4]}" value="${S.settings[f[0]]}"><output>${S.settings[f[0]]}</output>`).join('')}</div>
-    <div class="checks"><label><input type="checkbox" id="set-autoplay" ${S.settings.autoplay ? 'checked' : ''}> Auto-play takes when selected</label>
-      <label>Gaze source <select id="set-gazesrc"><option value="model">Gaze model (recommended)</option><option value="landmarks">Face landmarks (older)</option></select></label></div>
+  const wsum = () => SETTINGS_FORM.ranking.reduce((a, f) => a + S.settings[f[0]], 0) || 1;
+  const row = (f) => {
+    if (f[0] === 'yScale' && S.settings.gazeSource !== 'landmarks') return '';
+    if (f[0] === 'yScaleModel' && S.settings.gazeSource === 'landmarks') return '';
+    const v = S.settings[f[0]], out = f[6] ? f[6](v) : f[0].startsWith('w') ? `${Math.round((v / wsum()) * 100)}%` : v;
+    return `<label for="set-${f[0]}">${f[1]}<small>${f[5]}</small></label><input type="range" id="set-${f[0]}" data-k="${f[0]}" min="${f[2]}" max="${f[3]}" step="${f[4]}" value="${v}"><output for="set-${f[0]}">${out}</output>`;
+  };
+  const allAudio = (S.state?.clips || []).length && S.state.clips.every((c) => c.has_video === false);
+  modal(`<h3>Settings <span class="dim" style="font-size:12px;font-weight:400">saved with this review</span></h3>
+    <h5>How takes are ranked <span class="dim">(share of the score)</span></h5><div class="form">${SETTINGS_FORM.ranking.map(row).join('')}</div>
+    <div class="hint" id="rank-preview"></div>
+    <h5>Playback & export</h5><div class="form">${SETTINGS_FORM.playback.map(row).join('')}</div>
+    <div class="checks"><label><input type="checkbox" id="set-autoplay" ${S.settings.autoplay ? 'checked' : ''}> Play a take as soon as I select it</label>
+      <label><input type="checkbox" id="set-advance" ${S.settings.advance ? 'checked' : ''}> After picking a take with ↵, go to the next line</label></div>
+    ${allAudio ? '' : `<details class="adv"><summary>Advanced: eye-contact detection</summary><div class="form">${SETTINGS_FORM.eye.map(row).join('')}</div>
+      <div class="checks"><label>Method <select id="set-gazesrc"><option value="model">Gaze model (recommended)</option><option value="landmarks">Face landmarks (older, for comparison)</option></select></label></div></details>`}
     <div class="foot"><button onclick="resetSettings()">Reset to defaults</button><span class="grow"></span><button class="primary" onclick="closeModal()">Done</button></div>`);
+  const preview = () => {
+    const l = S.line != null && lineByIdx(S.line), top = l && (S.byLine[S.line] || [])[0];
+    $('#rank-preview').textContent = top ? `With these weights, the top take for line ${lineNo(S.line)} is take ${top.attempt ?? '(partial)'}, scoring ${top.score}.` : '';
+  };
+  preview();
   let t = null;
   document.querySelectorAll('.form input[type=range]').forEach((inp) => inp.addEventListener('input', () => {
     S.settings[inp.dataset.k] = +inp.value;
-    inp.nextElementSibling.textContent = inp.value;
+    document.querySelectorAll('.form input[type=range]').forEach((x) => {
+      const f = Object.values(SETTINGS_FORM).flat().find((ff) => ff[0] === x.dataset.k);
+      x.nextElementSibling.textContent = f[6] ? f[6](+x.value) : f[0].startsWith('w') ? `${Math.round((+x.value / wsum()) * 100)}%` : x.value;
+    });
     clearTimeout(t);
-    t = setTimeout(() => { computeAll(); render(); saveState(['settings']); }, 120);
+    t = setTimeout(() => { S.order = {}; computeAll(); render(); preview(); saveState(['settings']); }, 120);
   }));
   $('#set-autoplay').addEventListener('change', (e) => { S.settings.autoplay = e.target.checked; saveState(['settings']); });
+  $('#set-advance').addEventListener('change', (e) => { S.settings.advance = e.target.checked; saveState(['settings']); });
+  if (!$('#set-gazesrc')) return;
   $('#set-gazesrc').value = S.settings.gazeSource;
-  $('#set-gazesrc').addEventListener('change', (e) => { S.settings.gazeSource = e.target.value; computeAll(); render(); saveState(['settings']); });
+  $('#set-gazesrc').addEventListener('change', (e) => { S.settings.gazeSource = e.target.value; computeAll(); render(); saveState(['settings']); openSettings(); $('details.adv').open = true; });
 }
 
 function resetSettings() {
@@ -1401,51 +1883,95 @@ function resetSettings() {
 
 const FPS_CHOICES = [23.976, 24, 25, 29.97, 30, 50, 59.94, 60];
 
-function openExport() {
-  if (!S.A?.segments.length) return toast('No takes to export yet');
-  const ls = spokenLines();
-  const picked = ls.filter((l) => S.state.picks?.[l.key] && S.segById[S.state.picks[l.key]]).length;
-  const anyAudio = S.state.clips.some((c) => c.has_video === false);
-  modal(`<h3>Export</h3>
-    <div class="hint">${picked} of ${ls.length} lines have a picked take.<br>
-      <b>Premiere XML</b> builds a sequence that links to the files on this computer (Aspera files link to their downloaded copies) —
-      in Premiere use <b>File › Import</b> and pick the .xml. If Premiere runs on another machine, copy the media there and use <i>Link Media</i>.<br>
-      <b>Shot list</b> gives every pick with source timecode, Aspera path, and transcript, as CSV and as a printable page.</div>
-    <div class="form" style="grid-template-columns:150px 1fr">
-      <label>Sequence name</label><input id="exp-name" value="${esc(defaultSeqName())}">
-      <label title="Used when the sequence has no video, and for audio-file timecode">Frame rate${anyAudio ? ' (for audio files)' : ''}</label>
-      <select id="exp-fps">${FPS_CHOICES.map((f) => `<option value="${f}" ${f === S.settings.audioFps ? 'selected' : ''}>${f}</option>`).join('')}</select>
-    </div>
-    <div class="checks">
-      <label><input type="checkbox" id="exp-fill" checked> Fill lines without a pick using the top-ranked take</label>
-      <label><input type="checkbox" id="exp-look" checked> Add markers where I look away (B-roll / cut points)</label>
-      <label><input type="checkbox" id="exp-lines" checked> Add a marker at each script line</label>
-    </div>
-    <div class="foot"><button onclick="doShotList('csv')">Shot list CSV</button><button onclick="doShotList('html')">Printable shot list</button>
-      <span class="grow"></span><button onclick="closeModal()">Cancel</button>
-      <button onclick="doSendToPremiere()" title="Build the cut in Premiere from the amilooking panel (Window › UXP Plugins › amilooking)">Send to Premiere</button>
-      <button class="primary" onclick="doExport()">Premiere XML</button></div>`);
-  $('#exp-fps').addEventListener('change', (e) => { S.settings.audioFps = +e.target.value; saveState(['settings']); });
+function exportCounts() {
+  let picked = 0, auto = 0, none = 0;
+  for (const l of spokenLines()) {
+    if (S.segById[S.state.picks?.[l.key]]) picked++;
+    else if ((S.byLine[l.idx] || []).some((s) => !S.rejects.has(s.id) && !s.partial)) auto++;
+    else none++;
+  }
+  return { picked, auto, none };
 }
 
-function tcFrames(frames, fps) {
+function openExport() {
+  if (!S.A?.segments.length) return toast('No takes to export yet');
+  const { picked, auto, none } = exportCounts();
+  const anyAudio = S.state.clips.some((c) => c.has_video === false);
+  const cloud = S.state.cloud, dest = S.settings.exportDest || 'panel';
+  const seen = S.state.panel_seen_s;
+  const panelOk = seen != null && seen < 30;
+  modal(`<h3>Export</h3>
+    <div class="summary"><b>${picked}</b> line${picked === 1 ? '' : 's'} picked${auto ? ` · <b>${auto}</b> without a pick` : ''}${none ? ` · <b>${none}</b> with no usable take` : ''}</div>
+    <div class="dest" role="radiogroup" aria-label="Where to send it">
+      <label class="opt"><input type="radio" name="dest" value="panel" ${dest === 'panel' ? 'checked' : ''}><b>Premiere panel</b>
+        <span class="dim">Builds the sequence right in Premiere, with markers. ${panelOk ? '<span class="ok">● Panel connected</span>'
+          : `<span class="warn">Panel not connected:</span> install it, then open <i>Window › UXP Plugins › amilooking</i>${cloud ? ' and paste your token from Account' : ''}.`}</span></label>
+      <label class="opt"><input type="radio" name="dest" value="xml" ${dest === 'xml' ? 'checked' : ''}><b>Premiere XML file</b>
+        <span class="dim">Works with any Premiere. Import it with <i>File › Import</i>.${cloud ? '' : ' It links to the files on this computer.'}</span></label>
+      <label class="opt"><input type="radio" name="dest" value="shot" ${dest === 'shot' ? 'checked' : ''}><b>Shot list</b>
+        <span class="dim">Every pick with source timecode and transcript, for a producer or an edit assistant.</span></label>
+    </div>
+    <div class="form" style="grid-template-columns:170px 1fr">
+      <label for="exp-name">Sequence name</label><input id="exp-name" value="${esc(defaultSeqName())}">
+      ${cloud ? `<label for="exp-root" class="only-xml">Media folder on your computer</label><input class="only-xml" id="exp-root" value="${esc(S.settings.mediaRoot || '')}"
+        placeholder="e.g. /Volumes/Footage/Miami standup">` : ''}
+      ${anyAudio ? `<label for="exp-fps" class="no-shot">Timeline frame rate for audio-only clips</label>
+      <select id="exp-fps" class="no-shot">${FPS_CHOICES.map((f) => `<option value="${f}" ${f === S.settings.audioFps ? 'selected' : ''}>${f}</option>`).join('')}</select>` : ''}
+    </div>
+    ${cloud ? '<div class="hint only-xml">The XML points to your own copies of the clips, so enter the folder they\'re in. If Premiere can\'t find them, use <i>Link Media</i> and point it there.</div>' : ''}
+    <div class="checks">
+      ${auto ? `<label><input type="checkbox" id="exp-fill" ${picked ? '' : 'checked'}> Use the top-scored take for the ${auto} line${auto === 1 ? '' : 's'} without a pick <span class="dim">(marked AUTO)</span></label>` : '<input type="checkbox" id="exp-fill" hidden>'}
+      <label class="no-shot"><input type="checkbox" id="exp-look" checked> Add markers where I look away (cut points for B-roll)</label>
+      <label class="no-shot"><input type="checkbox" id="exp-lines" checked> Add a marker at each script line</label>
+    </div>
+    <div class="foot"><span class="grow"></span><button onclick="closeModal()">Cancel</button>
+      <span class="only-shot"><button onclick="doShotList('csv')">Download CSV</button></span>
+      <button class="primary" id="exp-go"></button></div>`);
+  const sync = () => {
+    const d = document.querySelector('input[name=dest]:checked').value;
+    S.settings.exportDest = d;
+    document.querySelectorAll('.only-xml').forEach((x) => x.classList.toggle('hidden', d !== 'xml'));
+    document.querySelectorAll('.only-shot').forEach((x) => x.classList.toggle('hidden', d !== 'shot'));
+    document.querySelectorAll('.no-shot').forEach((x) => x.classList.toggle('hidden', d === 'shot'));
+    $('#exp-go').textContent = { panel: 'Send to Premiere', xml: 'Download XML', shot: 'Open printable shot list' }[d];
+    $('#exp-go').onclick = { panel: doSendToPremiere, xml: doExport, shot: () => doShotList('html') }[d];
+  };
+  document.querySelectorAll('input[name=dest]').forEach((r) => r.addEventListener('change', () => { sync(); saveState(['settings']); }));
+  sync();
+  $('#exp-fps')?.addEventListener('change', (e) => { S.settings.audioFps = +e.target.value; saveState(['settings']); });
+  $('#exp-root')?.addEventListener('change', (e) => { S.settings.mediaRoot = e.target.value.trim(); saveState(['settings']); });
+}
+
+// Drop-frame timecode (29.97/59.94 with ';') skips frame numbers 0 and 1 (0-3 at 59.94) each minute except every tenth.
+function tcFrames(frames, fps, drop = false) {
   const base = Math.round(fps);
+  if (drop) {
+    const D = base / 15, per10 = base * 600 - 9 * D, perMin = base * 60 - D;
+    const d = Math.floor(frames / per10), m = frames % per10;
+    frames += 9 * D * d + (m > D ? D * Math.floor((m - D) / perMin) : 0);
+  }
   const f = frames % base, s = Math.floor(frames / base) % 60, m = Math.floor(frames / base / 60) % 60, h = Math.floor(frames / base / 3600);
-  return [h, m, s, f].map((x) => String(x).padStart(2, '0')).join(':');
+  const [a, b, c, e] = [h, m, s, f].map((x) => String(x).padStart(2, '0'));
+  return `${a}:${b}:${c}${drop ? ';' : ':'}${e}`;
 }
 const tcString = (sec, fps) => tcFrames(Math.round((sec || 0) * Math.round(fps)), fps);
+
+function tcToFrames(tc, fps) {
+  const p = tc.split(/[:;.]/).map(Number);
+  if (p.length !== 4 || p.some(isNaN)) return 0;
+  const base = Math.round(fps), drop = tc.includes(';');
+  let n = ((p[0] * 60 + p[1]) * 60 + p[2]) * base + p[3];
+  if (drop) { const mins = p[0] * 60 + p[1]; n -= (base / 15) * (mins - Math.floor(mins / 10)); }
+  return n;
+}
 
 function sourceTC(clipId, t) {
   const c = clipInfo(clipId);
   const fps = c?.fps || S.settings.audioFps;
   const base = Math.round(fps);
   if (!c?.timecode && c?.tc_seconds != null) return tcFrames(Math.round((c.tc_seconds + t) * base), fps);
-  let start = 0;
-  if (c?.timecode) {
-    const p = c.timecode.split(/[:;]/).map(Number);
-    if (p.length === 4 && p.every((x) => !isNaN(x))) start = ((p[0] * 60 + p[1]) * 60 + p[2]) * base + p[3];
-  }
-  return tcFrames(start + Math.round(t * fps), fps);
+  const drop = !!c?.timecode?.includes(';') && Math.abs(fps * 1.001 - base) < 0.01;
+  return tcFrames((c?.timecode ? tcToFrames(c.timecode, fps) : 0) + Math.round(t * fps), fps, drop);
 }
 
 function shotRows(fill) {
@@ -1485,6 +2011,7 @@ const SHOT_COLS = [['order', '#'], ['line', 'Line'], ['script', 'Script'], ['fil
 async function doShotList(kind) {
   const name = ($('#exp-name').value.trim() || defaultSeqName()) + ' shot list';
   const rows = shotRows($('#exp-fill').checked);
+  const win = kind === 'html' ? window.open('', '_blank') : null;
   let content;
   if (kind === 'csv') {
     const q = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
@@ -1495,7 +2022,7 @@ async function doShotList(kind) {
 <style>body{font:12px -apple-system,sans-serif;margin:24px}h1{font-size:18px}table{border-collapse:collapse;width:100%}
 th,td{border:1px solid #ccc;padding:4px 6px;vertical-align:top;text-align:left}th{background:#f2f2f2}
 td.tc{font-family:Menlo,monospace;white-space:nowrap}tr.none td{color:#b00}@media print{body{margin:8px}}</style>
-<h1>${esc(name)}</h1><p>${esc(S.state.folder)} · ${new Date().toLocaleString()} · ${rows.length} lines</p>
+<h1>${esc(name)}</h1><p>${esc(S.state.cloud ? S.state.name : S.state.folder)} · ${new Date().toLocaleString()} · ${rows.length} lines</p>
 <table><tr>${cols.map((c) => `<th>${c[1]}</th>`).join('')}</tr>
 ${rows.map((r) => `<tr class="${r.file ? '' : 'none'}">${cols.map((c) => `<td class="${c[0].startsWith('tc') ? 'tc' : ''}">${esc(r[c[0]] ?? '')}</td>`).join('')}</tr>`).join('\n')}
 </table>`;
@@ -1504,14 +2031,15 @@ ${rows.map((r) => `<tr class="${r.file ? '' : 'none'}">${cols.map((c) => `<td cl
     const r = await api.post('/api/shotlist', { name, kind, content });
     const blob = new Blob([content], { type: kind === 'csv' ? 'text/csv' : 'text/html' });
     const url = URL.createObjectURL(blob);
-    if (kind === 'html') window.open(url, '_blank');
+    if (win) win.location = url;
     else { const a = document.createElement('a'); a.href = url; a.download = `${name}.csv`; a.click(); }
-    toast(`Shot list saved to ${r.headers.get('X-Saved-To')}`, 6000);
-  } catch (e) { toast(`Shot list failed: ${e.message}`); }
+    closeModal(true);
+    toast(S.state.cloud ? `Shot list ${kind === 'csv' ? 'downloaded' : 'opened in a new tab'}` : `Shot list ${kind === 'csv' ? 'downloaded' : 'opened'}. A copy is in ${r.headers.get('X-Saved-To')}`, { ms: 6000 });
+  } catch (e) { win?.close(); toast(`Shot list failed: ${e.message}`, { kind: 'error' }); }
 }
 
 function defaultSeqName() {
-  const f = (S.state.folder || '').split('/').filter(Boolean).pop() || 'amilooking';
+  const f = S.state.name || (S.state.folder || '').split('/').filter(Boolean).pop() || 'amilooking';
   return `${f} selects`;
 }
 
@@ -1520,16 +2048,17 @@ function buildScriptRanges(fill, lookMarkers, lineMarkers) {
   const picks = [];
   let missing = 0;
   spokenLines().forEach((l, n) => {
-    let seg = S.segById[S.state.picks?.[l.key]];
-    if (!seg && fill) seg = (S.byLine[l.idx] || []).find((s) => !S.rejects.has(s.id) && !s.partial);
+    let seg = S.segById[S.state.picks?.[l.key]], auto = false;
+    if (!seg && fill) { seg = (S.byLine[l.idx] || []).find((s) => !S.rejects.has(s.id) && !s.partial); auto = !!seg; }
     if (!seg) { missing++; return; }
-    picks.push({ seg, line: l, n: n + 1 });
+    picks.push({ seg, line: l, n: n + 1, auto });
   });
   const ranges = [];
   for (const p of picks) {
     const start = Math.max(0, p.seg.start - st.preRoll), end = p.seg.end + st.postRoll;
     const prev = ranges[ranges.length - 1];
-    const lm = { start: p.seg.start, name: `L${p.n}: ${p.line.text.slice(0, 60)}`, comment: p.line.text };
+    const lm = { start: p.seg.start, name: `L${p.n}${p.auto ? ' AUTO' : ''} T${p.seg.attempt ?? 'p'} ·${p.seg.score}: ${p.line.text.slice(0, 60)}`,
+      comment: `${p.auto ? 'Auto-filled (top-scored take, not reviewed). ' : ''}${p.line.text}` };
     if (prev && prev.clip === p.seg.clip && prev.take === p.seg.take && start <= prev.end + 0.75 && start >= prev.start) {
       prev.end = Math.max(prev.end, end);
       if (lineMarkers) prev.markers.push(lm);
@@ -1558,9 +2087,10 @@ async function doSendToPremiere() {
   if (!ranges.length) return toast('Nothing to send: no lines have takes');
   try {
     const r = await (await api.post('/api/premiere/send', { name, ranges, seq_fps: S.settings.audioFps })).json();
-    toast(`Sent ${r.count} clip${r.count > 1 ? 's' : ''} to Premiere — click Build in the amilooking panel`
-      + (missing ? ` · ${missing} line${missing > 1 ? 's' : ''} skipped (no take)` : ''), 6000);
-  } catch (e) { toast(`Send failed: ${e.message}`); }
+    const seen = S.state.panel_seen_s, panelOk = seen != null && seen < 30;
+    toast(`Sent ${r.count} clip${r.count > 1 ? 's' : ''}. ${panelOk ? 'Now click Build in the amilooking panel in Premiere.' : 'Open Window › UXP Plugins › amilooking in Premiere and click Build.'}`
+      + (missing ? ` ${missing} line${missing > 1 ? 's' : ''} had no take and were left out.` : ''), { ms: 9000 });
+  } catch (e) { toast(`Send failed: ${e.message}`, { kind: 'error' }); }
 }
 
 async function exportChunks() {
@@ -1572,15 +2102,15 @@ async function exportChunks() {
 
 async function download(name, ranges, note) {
   try {
-    const r = await api.post('/api/export', { name, ranges, seq_fps: S.settings.audioFps });
+    const r = await api.post('/api/export', { name, ranges, seq_fps: S.settings.audioFps, media_root: S.settings.mediaRoot });
     const blob = await r.blob();
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
     a.download = `${name}.xml`;
     a.click();
     URL.revokeObjectURL(a.href);
-    toast(`Exported ${ranges.length} clip${ranges.length > 1 ? 's' : ''}. Also saved to ${r.headers.get('X-Saved-To')}${note ? ` · ${note}` : ''}`, 6000);
-  } catch (e) { toast(`Export failed: ${e.message}`); }
+    toast(`Downloaded ${name}.xml (${ranges.length} clip${ranges.length > 1 ? 's' : ''}). In Premiere, use File › Import.${note ? ` ${note}.` : ''}`, { ms: 8000 });
+  } catch (e) { toast(`Export failed: ${e.message}`, { kind: 'error' }); }
 }
 
 /* ---------------- Aspera on Cloud ---------------- */
@@ -1611,7 +2141,7 @@ function aspSetup(error) {
   $('#modal-card').innerHTML = `<h3>Connect Aspera on Cloud</h3>
     ${error ? `<div class="asp-error">${esc(error)}</div>` : ''}
     <div class="form" style="grid-template-columns:150px 1fr">
-      <label>Aspera URL</label><input id="asp-url" value="${esc(st.url)}">
+      <label>Aspera URL</label><input id="asp-url" value="${esc(st.url)}" placeholder="https://yourorg.ibmaspera.com">
       <label>Your Aspera email</label><input id="asp-user" value="${esc(st.username)}" placeholder="you@company.com">
       <label>Workspace (optional)</label><input id="asp-ws" value="${esc(st.workspace || '')}" placeholder="default workspace">
       <label>Download to</label><input id="asp-local" value="${esc(st.local_root)}">
@@ -1744,31 +2274,57 @@ function renderAspJobs() {
 /* ---------------- misc ---------------- */
 
 let toastTimer = null;
-function toast(msg, ms = 3000) {
+// opts: a duration in ms, or { kind: 'error' | 'info', ms, action: [label, fn] }. Errors stay until dismissed.
+function toast(msg, opts = {}) {
+  if (typeof opts === 'number') opts = { ms: opts };
+  const { kind = 'info', action = null } = opts;
+  const ms = opts.ms ?? (action ? 6000 : 3500);
   const t = $('#toast');
-  t.textContent = msg;
-  t.classList.remove('hidden');
+  t.className = kind === 'error' ? 'error' : '';
+  t.setAttribute('role', kind === 'error' ? 'alert' : 'status');
+  t.innerHTML = `<span class="msg"></span>${action ? '<button class="small act"></button>' : ''}<button class="small x" aria-label="Dismiss">✕</button>`;
+  t.querySelector('.msg').textContent = msg;
+  if (action) {
+    const b = t.querySelector('.act');
+    b.textContent = action[0];
+    b.onclick = () => { hide(); action[1](); };
+  }
+  const hide = () => { clearTimeout(toastTimer); t.classList.add('hidden'); };
+  t.querySelector('.x').onclick = hide;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => t.classList.add('hidden'), ms);
+  if (kind !== 'error') toastTimer = setTimeout(hide, ms);
 }
 
 document.addEventListener('keydown', (e) => {
   if (!$('#modal').classList.contains('hidden')) { if (e.key === 'Escape') closeModal(); return; }
-  if (e.target.matches('input, textarea, select') || e.metaKey || e.ctrlKey || e.altKey) return;
-  const k = e.key;
+  if (e.target.matches('input, textarea, select, [contenteditable]')) return;
+  const mod = e.metaKey || e.ctrlKey;
+  const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+  if (mod && k === 'z' && !e.altKey) { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
+  if (mod || e.altKey) return;
+  // Space and Enter press a keyboard-focused button; after a mouse click they still play and pick.
+  if ((k === ' ' || k === 'Enter') && e.target.matches('button, a, summary')) {
+    if (e.target.matches(':focus-visible')) return;
+    e.target.blur();
+  }
+  if (k === 'Escape') { if (!$('#toast').classList.contains('hidden') && $('#toast').classList.contains('error')) $('#toast').classList.add('hidden'); return; }
   const script = S.view === 'script';
-  if (k === 'Tab') { e.preventDefault(); setView(script ? 'clips' : 'script'); return; }
+  if (k === '?' || (k === '/' && e.shiftKey)) { e.preventDefault(); openShortcuts(); return; }
+  if (k === 'v') { setView(script ? 'clips' : 'script'); return; }
   if (k === ' ') { e.preventDefault(); togglePlay(); return; }
-  if (k === 'j' || k === 'J') { shuttle(-1); return; }
-  if (k === 'k' || k === 'K') { pauseAll(); return; }
-  if (k === 'l' || k === 'L') { shuttle(1); return; }
+  if (k === 'j') { shuttle(-1); return; }
+  if (k === 'k') { pauseAll(); return; }
+  if (k === 'l') { shuttle(1); return; }
+  if (k === ',') { stepFrame(-1); return; }
+  if (k === '.') { stepFrame(1); return; }
   if (k === 'ArrowUp') { e.preventDefault(); script ? moveLine(-1) : moveClip(-1); return; }
   if (k === 'ArrowDown') { e.preventDefault(); script ? moveLine(1) : moveClip(1); return; }
   if (k === 'ArrowLeft') { e.preventDefault(); script ? moveSeg(-1) : moveChunk(-1); return; }
   if (k === 'ArrowRight') { e.preventDefault(); script ? moveSeg(1) : moveChunk(1); return; }
-  if (k === 'c' || k === 'C') { calibrate(e.shiftKey); return; }
-  if (!script) return;
-  if (k === 'Enter' || k === 'p') { togglePick(S.segById[S.seg]); return; }
+  if (!script) { if (k === 'c') calibrate(e.shiftKey); return; }
+  if (k === 'Enter') { e.preventDefault(); togglePick(S.segById[S.seg], S.settings.advance && !e.shiftKey); return; }
+  if (k === 'p') { togglePick(S.segById[S.seg]); return; }
+  if (k === 'n') { nextUnpicked(); return; }
   if (k === 'x') { toggleReject(S.segById[S.seg]); return; }
   if (k === 'r') { playSeg(S.segById[S.seg], true); return; }
   if (/^[1-9]$/.test(k)) { const s = lineSegs(S.line)[+k - 1]; if (s) selectSeg(s.id); }
@@ -1776,6 +2332,8 @@ document.addEventListener('keydown', (e) => {
 
 document.querySelectorAll('.tabs button').forEach((b) => b.addEventListener('click', () => setView(b.dataset.view)));
 $('#btn-open').addEventListener('click', () => openSetup(!inSetup()));
+$('#btn-account').addEventListener('click', openAccount);
+$('#btn-keys').addEventListener('click', openShortcuts);
 $('#btn-aspera').addEventListener('click', openAspera);
 $('#wave').addEventListener('click', togglePlay);
 $('#tp-play').addEventListener('click', togglePlay);
@@ -1799,6 +2357,7 @@ video.addEventListener('click', togglePlay);
   await refreshAnalysis();
   render();
   if (S.line != null) selectLine(S.line, false);
+  else playerHint();
   requestAnimationFrame(tick);
   setInterval(poll, 1500);
   if (!S.state.folder) openSetup(true);

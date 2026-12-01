@@ -57,7 +57,8 @@ class GazeNet:
         path = ensure_model()
         opts = ort.SessionOptions()
         opts.log_severity_level = 3
-        providers = [p for p in ("CoreMLExecutionProvider", "CPUExecutionProvider") if p in ort.get_available_providers()]
+        providers = [p for p in ("CUDAExecutionProvider", "CoreMLExecutionProvider", "CPUExecutionProvider")
+                     if p in ort.get_available_providers()]
         self.sess = ort.InferenceSession(str(path), opts, providers=providers)
         ins, outs = self.sess.get_inputs(), self.sess.get_outputs()
         if [i.shape for i in ins] != [[1, 3, SIZE, SIZE]] or [o.shape for o in outs] != [[1, BINS]] * 2:

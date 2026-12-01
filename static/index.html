@@ -7,57 +7,62 @@
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='8' cy='8' r='6' fill='%233ddc84'/></svg>">
 </head>
 <body>
+<div id="conn-banner" class="conn-banner hidden" role="alert"></div>
 <header>
   <div class="brand">am<b>i</b>looking</div>
-  <nav class="tabs">
-    <button data-view="script" class="active">Script <kbd>Tab</kbd></button>
-    <button data-view="clips">Clips</button>
+  <nav class="tabs" role="tablist" aria-label="View">
+    <button data-view="script" class="active" role="tab" aria-selected="true" title="Pick the best take for each script line (V to switch)">Script</button>
+    <button data-view="clips" role="tab" aria-selected="false" title="See where you look at the lens in each clip (V to switch)">Clips</button>
   </nav>
   <button id="btn-open" title="Bring in video and a script">New review…</button>
   <button id="btn-aspera" title="Browse and download from IBM Aspera on Cloud">Aspera…</button>
   <div id="folder" class="folder"></div>
   <div id="progress" class="progress"></div>
   <div class="spacer"></div>
+  <button id="btn-keys" class="icon" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">?</button>
   <button id="btn-settings">Settings</button>
+  <button id="btn-account" class="hidden" title="Your account and Premiere panel token">Account</button>
   <button id="btn-export" class="primary">Export to Premiere</button>
 </header>
 
 <main>
-  <aside class="pane left">
+  <aside class="pane left" aria-label="Script lines">
     <div class="pane-head" id="left-head"></div>
     <div id="left" class="scroll"></div>
   </aside>
 
-  <section class="stage">
+  <section class="stage" aria-label="Player">
     <div class="player">
       <video id="video" playsinline preload="auto"></video>
-      <canvas id="wave" class="wave hidden"></canvas>
+      <canvas id="wave" class="wave hidden" aria-hidden="true"></canvas>
       <div id="gaze-badge" class="badge hidden"></div>
       <div id="player-msg" class="player-msg"></div>
       <div id="player-note" class="player-note"></div>
     </div>
     <div class="transport" id="transport">
-      <button id="tp-rev" title="Fast reverse (J) — press again to go faster">◀◀</button>
-      <button id="tp-play" class="tp-play" title="Play / pause (Space or K)">▶</button>
-      <button id="tp-ff" title="Fast forward (L) — press again to go faster">▶▶</button>
+      <button id="tp-rev" aria-label="Reverse" title="Reverse (J). Press again to go faster">◀◀</button>
+      <button id="tp-play" class="tp-play" aria-label="Play" title="Play / pause (Space or K)">▶</button>
+      <button id="tp-ff" aria-label="Forward" title="Forward (L). Press again to go faster">▶▶</button>
       <span id="tp-speed" class="tp-speed"></span>
       <span id="tp-time" class="tp-time">–</span>
-      <input type="range" id="tp-scrub" min="0" max="1" step="0.01" value="0" title="Scrub">
+      <input type="range" id="tp-scrub" min="0" max="1" step="0.01" value="0" aria-label="Playhead">
+      <span id="tp-tc" class="tp-tc" title="Source timecode"></span>
     </div>
-    <canvas id="timeline" class="timeline"></canvas>
+    <canvas id="timeline" class="timeline" aria-hidden="true"></canvas>
     <div id="stack" class="stack hidden"></div>
     <div id="diff" class="diff"></div>
     <div class="keys" id="keys"></div>
   </section>
 
-  <aside class="pane right">
+  <aside class="pane right" aria-label="Takes">
     <div class="pane-head" id="right-head"></div>
     <div id="right" class="scroll"></div>
   </aside>
 </main>
 
-<div id="modal" class="modal hidden"><div class="modal-card" id="modal-card"></div></div>
-<div id="toast" class="toast hidden"></div>
+<div id="modal" class="modal hidden"><div class="modal-card" id="modal-card" role="dialog" aria-modal="true" tabindex="-1"></div></div>
+<div id="toast" class="toast hidden" role="status"></div>
+<div id="announce" class="sr-only" aria-live="polite"></div>
 
 <script src="app.js"></script>
 </body>

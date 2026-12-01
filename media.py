@@ -1,4 +1,5 @@
 import json
+import os
 import shutil
 import subprocess
 import tempfile
@@ -115,6 +116,8 @@ def _h264_encoder() -> list[str]:
         encoders = subprocess.run(["ffmpeg", "-hide_banner", "-encoders"], capture_output=True, text=True).stdout
         if "h264_videotoolbox" in encoders:
             _ENCODER = ["-c:v", "h264_videotoolbox", "-b:v", "2500k"]
+        elif "h264_nvenc" in encoders and os.environ.get("NVIDIA_VISIBLE_DEVICES"):
+            _ENCODER = ["-c:v", "h264_nvenc", "-preset", "p4", "-b:v", "2500k"]
         else:
             _ENCODER = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "26"]
     return _ENCODER

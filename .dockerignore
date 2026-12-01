@@ -1,0 +1,8 @@
+.venv
+.git
+__pycache__
+models
+dist
+infra
+docs
+.amilooking

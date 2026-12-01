@@ -18,7 +18,7 @@ from urllib.parse import urlparse
 CONFIG_DIR = Path.home() / ".amilooking"
 CONFIG_PATH = CONFIG_DIR / "aspera.json"
 KEY_PATH = CONFIG_DIR / "aspera_jwt_key.pem"
-DEFAULT_URL = "https://yourorg.ibmaspera.com"
+DEFAULT_URL = os.environ.get("AMILOOKING_ASPERA_URL", "")
 DEFAULT_LOCAL_ROOT = Path.home() / "Movies" / "amilooking-aspera"
 SDK_FOLDER = "product:IBM Aspera Connect"
 INCOMING = ".amilooking-incoming"
@@ -43,6 +43,8 @@ def find_ascli() -> str | None:
 
 def normalize_url(url: str) -> str:
     url = (url or DEFAULT_URL).strip()
+    if not url:
+        return ""
     if "://" not in url:
         url = "https://" + url
     p = urlparse(url)
