@@ -1,5 +1,6 @@
 const ppro = require("premierepro");
 const { storage } = require("uxp");
+try { document.getElementById("ver").textContent = `Panel ${require("uxp").versions.plugin}`; } catch { /* older UXP */ }
 const lfs = storage.localFileSystem;
 
 const TICKS_PER_SECOND = 254016000000;
@@ -232,6 +233,9 @@ function commit(project, label, makeActions) {
   if (!ok) throw new Error(`${label} failed`);
 }
 
+/** The plain ProjectItem each ClipProjectItem came from: the sequence editor only accepts those. */
+const rawItem = new Map();
+
 async function mediaItems(project) {
   const byPath = new Map(), byName = new Map();
   const queue = await (await project.getRootItem()).getItems();
@@ -246,6 +250,7 @@ async function mediaItems(project) {
     if ((await clip.getContentType()) !== ppro.Constants.ContentType.MEDIA) continue;
     const path = await clip.getMediaFilePath();
     if (!path) continue;
+    rawItem.set(clip, item);
     const name = baseName(path);
     const prev = byPath.get(path);
     // Prefer the master clip over subclips of the same file.
@@ -333,9 +338,9 @@ async function moveToBin(project, items) {
   }
 }
 
-/** Overwrites the clip onto V1/A1. Premiere 26 rejects a ClipProjectItem here, so it gets the plain ProjectItem. */
+/** Overwrites the clip onto V1/A1. The sequence editor rejects a ClipProjectItem ("Invalid parameter"). */
 function placeClip(project, editor, clip, at, n) {
-  const item = ppro.ProjectItem.cast(clip) || clip;
+  const item = rawItem.get(clip) || ppro.ProjectItem.cast(clip) || clip;
   const attempts = [
     () => editor.createOverwriteItemAction(item, tick(at), 0, 0),
     () => editor.createOverwriteItemAction(clip, tick(at), 0, 0),
