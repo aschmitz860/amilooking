@@ -58,7 +58,7 @@ for (const ev of ['pointerdown', 'keydown', 'wheel', 'pointermove']) {
 }
 setInterval(() => {
   if (!S.state?.cloud || connState === 'asleep' || connState === 'signedout') return;
-  const uploading = Object.values(S.uploading || {}).some((u) => !u.done && !u.error);
+  const uploading = Object.values(S.uploading || {}).some((u) => !u.done && !u.error && !u.cancelled);
   const playing = typeof video !== 'undefined' && !video.paused;
   if (Date.now() - lastInput < 120000 || uploading || playing) api.post('/api/heartbeat').catch(() => {});
 }, 60000);
@@ -1653,6 +1653,10 @@ const isProxyName = (n) => /\.proxy\.mp4$|[_\- ]proxy\.[a-z0-9]+$/i.test(n);
 
 // Uploads small files right away; for big originals, offers to make proxies first.
 function addMedia(files) {
+  const busy = new Set(Object.values(S.uploading || {}).filter((u) => !u.done && !u.error && !u.cancelled).map((u) => u.name));
+  const dupes = files.filter((f) => busy.has(f.name));
+  if (dupes.length) toast(`Already uploading ${dupes.map((f) => f.name).join(', ')}`);
+  files = files.filter((f) => !busy.has(f.name));
   const big = files.filter((f) => f.size > BIG_FILE && !isProxyName(f.name));
   const small = files.filter((f) => !big.includes(f));
   if (small.length) uploadFiles(small);
@@ -1746,7 +1750,7 @@ async function cancelUpload(id) {
 }
 
 window.addEventListener('beforeunload', (e) => {
-  if (Object.values(S.uploading).some((u) => !u.done && !u.error)) { e.preventDefault(); e.returnValue = ''; }
+  if (Object.values(S.uploading).some((u) => !u.done && !u.error && !u.cancelled)) { e.preventDefault(); e.returnValue = ''; }
 });
 
 async function openAccount() {
